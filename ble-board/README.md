@@ -196,7 +196,11 @@ The board sends a tick only when all of these are true. They are the gates of th
 The manual hold keeps a tick out of an open wheel menu (wipers, mirrors, steering column). The TSL6 has a similar 5 s hold. Limits:
 - The car does not report a menu that the driver opened on the touchscreen. There the hold starts at the first wheel input, so one tick pair can move the menu before that.
 - The stalk button bits are those of cars with a left stalk. On a car with no stalk, the wiper button is in other `0x3C2` bits that the board does not read.
-- On MCP2518FD boards, the TSL6 car features engine now also receives `0x249`.
+- A stalk button press held longer than 5 s has no hold from 5 s after the press to the release.
+- A stalk button press that the TSL6 engine sends itself starts no hold. The board does not receive its own frames.
+- The longest wait before the board answers a prompt is 5 s plus the prompt delay. If the prompt escalates in that time, the board answers the new level.
+- Since 0.6.3, MCP2518FD boards pass `0x249` to the TSL6 car features engine, as TWAI boards always did. Its left stalk features can act there and can send edited `0x249` frames.
+- Not tested on the car. The 5 s value is the TSL6 value. The time that the car keeps the wiper menu open is not measured.
 
 The board stays in Listen-Only, whatever the setting says, while one of these is true:
 - 3 bus-off events since power-on. A Settings write that names `op_mode` 1 releases it. The count stays, so the next bus-off locks again.

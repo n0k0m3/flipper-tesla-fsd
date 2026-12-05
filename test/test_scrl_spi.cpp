@@ -169,6 +169,10 @@ static void test_fd_objects(void) {
 static void test_rx_ids(void) {
     CHECK(SCRL_RX_ID_COUNT_MCP2515 == 6u, "the MCP2515 has six filters");
     CHECK(SCRL_RX_ID_COUNT >= SCRL_RX_ID_COUNT_MCP2515, "the MCP2515 loads a prefix of the list");
+    CHECK(SCRL_RX_IDS[0] == 0x3C2u && SCRL_RX_IDS[1] == 0x39Bu, "0x3C2 and 0x39B go to RXB0");
+    bool has_249 = false;
+    for (unsigned i = 0; i < SCRL_RX_ID_COUNT; i++) has_249 |= SCRL_RX_IDS[i] == 0x249u;
+    CHECK(has_249, "the stalk button passes on the MCP2518FD");
     // The MCP2515 must keep every ID that a gate reads. Only 0x249 is outside its prefix.
     static const uint16_t need[] = {0x3C2u, 0x39Bu, 0x257u, 0x129u, 0x318u, 0x370u};
     for (unsigned n = 0; n < sizeof(need) / sizeof(need[0]); n++) {

@@ -35,8 +35,8 @@
  *   A tick while a wheel menu is open (wipers, mirrors, steering column)
  *   changes that menu. So no first tick starts for SCROLL_ACK_MANUAL_HOLD_MS
  *   after a driver input. Driver inputs are: a page-1 0x3C2 frame that is not
- *   idle (any wheel turn, press or tilt), and a press of the left stalk button
- *   (scroll_ack_note_left_stalk), which opens the wiper menu. The balancing
+ *   idle (any wheel turn, press or tilt), and a press or release of the left
+ *   stalk button (scroll_ack_note_left_stalk), which opens the wiper menu. The balancing
  *   tick of a pair that already started still goes out. The TSL6 has a
  *   similar 5 s hold (stock 0x9F64): the stalk button starts it, a left scroll
  *   only extends it, and a left press ends it. The car does not report a menu
@@ -300,8 +300,9 @@ static inline bool scroll_ack_manual_hold(ScrollAckRuntime *runtime, uint32_t no
 // Feed each 0x249 (SCCM_leftStalk) frame. data[1] bits 7:6 are the stalk
 // button (owner capture 2026-11-20: 1 and 2 on a wiper button press, else 0).
 // The press and the release each start the hold, so it lasts 5 s from the
-// release. Only the edges count, so a car whose 0x249 keeps these bits set
-// does not hold forever.
+// release of a press shorter than 5 s. Only the edges count, so a car whose
+// 0x249 keeps these bits set does not hold forever. Limit: a press held
+// longer than 5 s has no hold from press + 5 s to the release.
 static inline void scroll_ack_note_left_stalk(ScrollAckRuntime *runtime,
                                               const CanFrame &frame, uint32_t now_ms) {
     if (frame.dlc < 2u) return;
