@@ -1724,6 +1724,7 @@ static NOINLINE void process_frame(CanBusId bus, const CanFrame &frame) {
         in.rand         = esp_random();
         in.fresh_native = fresh;
         in.hw4          = (g_state.hw_version == TeslaHW_HW4);
+        in.busy         = false;  // this build has no second sender on 0x3C2
         ScrollAckAction act = scroll_ack_step(&g_scroll_ack, in, frame, now, &out);
         uint32_t decision_generation = g_scroll_ack.episode_generation;
         state_exit();

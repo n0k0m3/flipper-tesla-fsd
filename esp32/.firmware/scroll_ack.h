@@ -42,7 +42,9 @@
  *   similar 5 s hold (stock 0x9F64): the stalk button starts it, a left scroll
  *   only extends it, and a left press ends it. The car does not report a menu
  *   that the driver opened on the touchscreen, so the hold starts there only
- *   at the first wheel input. The stalk bits are those of the cars with a
+ *   at the first wheel input. Frames that the TSL6 engine of the BLE board
+ *   sends count as driver inputs too (scroll_ack_note_sent, input.busy).
+ *   The stalk bits are those of the cars with a
  *   left stalk (TSL6 variants 1 to 4). On a car with no stalk the wiper
  *   button is in other 0x3C2 page-1 bits, which this file does not read.
  *
@@ -166,6 +168,7 @@ struct ScrollAckInput {
     uint16_t gap_mean_ms;       // first tick -> second tick
     uint16_t interval_mean_ms;  // Timer: first tick -> next first tick
     uint32_t rand;      // random value for this frame's draws
+    bool busy;          // another sender edits this native frame: no tick on it
 };
 
 // ── internal helpers ──────────────────────────────────────────────────────────
@@ -320,6 +323,17 @@ static inline void scroll_ack_note_left_stalk(ScrollAckRuntime *runtime,
     runtime->lstalk_button = pressed;
 }
 
+// Feed each frame that another sender on this board (the TSL6 engine) put on
+// the bus. A wheel input on 0x3C2 or a stalk button press on 0x249 that the
+// board sends opens a menu like the driver's own input, and the board does
+// not receive its own frames. A page-0 0x3C2 frame or an idle copy is no input.
+static inline void scroll_ack_note_sent(ScrollAckRuntime *runtime, const CanFrame &frame,
+                                        uint32_t now_ms) {
+    bool wheel = scroll_ack_source_page1(frame) && !scroll_ack_source_idle(frame);
+    bool stalk = frame.id == 0x249u && frame.dlc >= 2u && (frame.data[1] & 0xC0u) != 0u;
+    if (wheel || stalk) scroll_ack_note_manual(runtime, now_ms);
+}
+
 static inline bool scroll_ack_is_vehicle_bus(const ScrollAckRuntime *runtime,
                                              CanBusId bus, uint32_t now_ms) {
     uint8_t i = (uint8_t)bus;
@@ -443,7 +457,9 @@ static inline ScrollAckAction scroll_ack_step(ScrollAckRuntime *runtime,
     runtime->last_tx_allowed = input.tx_allowed;
 
     ScrollAckBlock block = scroll_ack_gate_block(runtime, input, now_ms);
-    bool idle = scroll_ack_source_idle(native);
+    // A frame that another sender edits (the TSL6 engine sends a wheel gesture
+    // on it) counts as a wheel input: two edited copies must not follow it.
+    bool idle = scroll_ack_source_idle(native) && !input.busy;
     // A wheel input starts the manual hold, in every phase and with any gate.
     if (!idle) scroll_ack_note_manual(runtime, now_ms);
     bool hold = scroll_ack_manual_hold(runtime, now_ms);

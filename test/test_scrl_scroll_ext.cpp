@@ -49,6 +49,7 @@ static ScrollAckInput input(uint8_t mode) {
     in.gap_mean_ms = 0;
     in.interval_mean_ms = 2500;
     in.rand = 0;
+    in.busy = false;
     return in;
 }
 

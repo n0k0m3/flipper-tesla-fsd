@@ -49,6 +49,7 @@ static ScrollAckInput good_input(void) {
     in.gap_mean_ms = 0;        // second tick on the next frame
     in.interval_mean_ms = 2500;
     in.rand = 0;  // shortest draws: Timer interval 2000 ms, so timing is exact
+    in.busy = false;
     return in;
 }
 
@@ -839,6 +840,40 @@ static void test_manual_hold(void) {
     CHECK(feed(&r, in, 0xFFFFFF00u, &out) == ScrollAckAction::None, "held before the wrap");
     CHECK(feed(&r, in, 0x00000387u, &out) == ScrollAckAction::None, "held across the wrap");
     CHECK(feed(&r, in, 0x00000388u, &out) == ScrollAckAction::FirstTick, "hold ends after the wrap");
+
+    // A frame that the TSL6 engine edits: no tick on it, first or second, and a hold after it.
+    r = blank_runtime();
+    ScrollAckInput busy = in;
+    busy.busy = true;
+    CHECK(feed(&r, busy, 1000, &out) == ScrollAckAction::None, "busy frame: no first tick");
+    CHECK(r.last_block == ScrollAckBlock::NativeIdle, "busy reason is native_idle");
+    CHECK(feed(&r, in, 5999, &out) == ScrollAckAction::None, "busy frame: hold for 5 s");
+    CHECK(feed(&r, in, 6000, &out) == ScrollAckAction::FirstTick, "tick after the busy hold");
+    scroll_ack_complete(&r, ScrollAckAction::FirstTick, true);
+    CHECK(feed(&r, busy, 6100, &out, 6, 1) == ScrollAckAction::None, "busy frame: the second tick waits");
+    CHECK(r.phase == ScrollAckPhase::SecondPending, "the pair stays pending");
+    CHECK(feed(&r, in, 6200, &out, 6, 1) == ScrollAckAction::SecondTick, "second tick on the next free frame");
+
+    // Frames that the TSL6 engine sent: a wheel gesture or a stalk button press starts the hold.
+    r = blank_runtime();
+    CanFrame sent = idle_frame(1000);
+    scroll_ack_note_sent(&r, sent, 1000);
+    CHECK(!r.manual_hold, "sent idle page-1 copy: no hold");
+    sent.data[0] = 0x28;  // page 0 (belt and horn echoes)
+    sent.data[2] = 0x01;
+    scroll_ack_note_sent(&r, sent, 1000);
+    CHECK(!r.manual_hold, "sent page-0 frame: no hold");
+    sent = stalk_frame(0);
+    scroll_ack_note_sent(&r, sent, 1000);
+    CHECK(!r.manual_hold, "sent 0x249 with the button released: no hold");
+    sent = idle_frame(1000);
+    sent.data[1] = 0x65;  // right wheel pressed
+    scroll_ack_note_sent(&r, sent, 1000);
+    CHECK(r.manual_hold && r.manual_hold_until_ms == 6000u, "sent wheel gesture: hold");
+    r = blank_runtime();
+    scroll_ack_note_sent(&r, stalk_frame(1), 2000);
+    CHECK(r.manual_hold && r.manual_hold_until_ms == 7000u, "sent stalk button press: hold");
+    CHECK(!r.lstalk_button, "a sent press does not change the state of the car's own button");
 
     // Timer mode: a due pair waits for the end of the hold.
     r = blank_runtime();
