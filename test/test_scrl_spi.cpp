@@ -167,7 +167,9 @@ static void test_fd_objects(void) {
 // ── filters and board identity ────────────────────────────────────────────────
 
 static void test_rx_ids(void) {
-    CHECK(SCRL_RX_ID_COUNT == 6u, "six IDs: the MCP2515 has six filters");
+    CHECK(SCRL_RX_ID_COUNT_MCP2515 == 6u, "the MCP2515 has six filters");
+    CHECK(SCRL_RX_ID_COUNT >= SCRL_RX_ID_COUNT_MCP2515, "the MCP2515 loads a prefix of the list");
+    CHECK(SCRL_RX_IDS[0] == 0x3C2u && SCRL_RX_IDS[1] == 0x39Bu, "0x3C2 and 0x39B are in the MCP2515 prefix");
     bool has_3c2 = false, has_39b = false, distinct = true;
     for (unsigned i = 0; i < SCRL_RX_ID_COUNT; i++) {
         CHECK(SCRL_RX_IDS[i] <= 0x7FFu, "ID %u is standard", i);

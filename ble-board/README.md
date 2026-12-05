@@ -40,7 +40,7 @@ MCP2515 crystal: hypery assumes 8 MHz on a generic module. Read the crystal. For
 
 The LEDs stay dark. The firmware does not drive the addressable LEDs.
 
-MCP2515 and MCP2518FD builds load the 6 IDs of `main/scrl_rx_ids.h` as hardware filters. The MCP2515 has only two receive buffers and cannot hold the full bus rate. So on these builds the Status count `rx[0]` ("all") and the "bus silent" test of the update gate see only those 6 IDs. TWAI builds take every frame.
+MCP2515 and MCP2518FD builds load the IDs of `main/scrl_rx_ids.h` as hardware filters (the MCP2515 only the first 6: it has 6 filters). The MCP2515 has only two receive buffers and cannot hold the full bus rate. So on these builds the Status count `rx[0]` ("all") and the "bus silent" test of the update gate see only those IDs. TWAI builds take every frame.
 
 ## Build
 
@@ -167,7 +167,7 @@ Rules:
 - BLE remotes: the engine scans, pairs and links up to 3 remote buttons as the TSL6 does, through the NimBLE central role. A remote pairs with Just Works or a made-up passkey (legacy pairing allowed for that pairing only). The board keeps the remote addresses (NVS `central`/`rbonds`), so their bonds do not count as phone bonds: still at most 2 phones.
 - Ambient light: the whole-car records go to the car on CAN `0x679`. The zone-link records need the TSL6 2.4 GHz radio; the board keeps them and sends nothing.
 - BLE signal strength (`BLEPWR`, A3 byte 31 bits 1:0): 0 dBm, -6 dBm or -12 dBm from the next start.
-- The engine needs the frames of the bus. The TWAI boards (the NanoH2 among them) give it every frame. The MCP2515 and MCP2518FD boards load the 6 IDs of `main/scrl_rx_ids.h` as hardware filters, so most features do not act there.
+- The engine needs the frames of the bus. The TWAI boards (the NanoH2 among them) give it every frame. The MCP2515 and MCP2518FD boards load the IDs of `main/scrl_rx_ids.h` as hardware filters, so most features do not act there.
 - Not on the board: buzzer (beep volume), LED, RF zone light link, TSL6 password and TSL6 firmware update (the board pairs and has its own update).
 
 Host test: `components/tsl6/test/run.sh CAPTURE.log[.gz] [HEX56 | ble | remote]` builds the engine for the host (32-bit, ASan and UBSan) and replays a car capture (candump text). It fails when the factory settings send a frame.
@@ -191,6 +191,9 @@ The board sends a tick only when all of these are true. They are the gates of th
 | Vehicle CAN | No `0x370` in the last 2 s |
 | Native frame fresh | The source `0x3C2` frame is at most 25 ms old. TWAI: the receive interrupt stamps the frame. MCP2515 and MCP2518FD: the stamp is the last poll (1 ms) that found the controller empty, so it is early, never late |
 | DAS sample fresh | The last `0x39B` is at most 1 s old, AP state 6 |
+| No manual hold | No driver input in the last 5 s. A driver input is a wheel turn, press or tilt (`0x3C2` page 1 not idle) or a press of the left stalk button (`0x249` `data[1]` bits 7:6, the wiper menu). It holds only the first tick of a pair. The status block reason is `native_idle`. MCP2515 boards do not receive `0x249` |
+
+The manual hold keeps a tick out of an open wheel menu (wipers, mirrors, steering column). The TSL6 has the same 5 s hold. The car does not report a menu that the driver opened on the touchscreen: there the hold starts at the first wheel input, so one tick pair can move the menu before that.
 
 The board stays in Listen-Only, whatever the setting says, while one of these is true:
 - 3 bus-off events since power-on. A Settings write that names `op_mode` 1 releases it. The count stays, so the next bus-off locks again.
@@ -300,7 +303,7 @@ The design is "4. Firmware plan" in the private note `ble-board/design.md`.
 | `main/scrl_can_mcp2515.cpp`, `scrl_mcp2515.h` | MCP2515 backend and its register packing (host-tested) |
 | `main/scrl_can_mcp2518fd.cpp`, `scrl_mcp2518fd.h` | MCP2518FD backend and its register packing (host-tested) |
 | `main/scrl_spi.*` | SPI link for the two SPI backends |
-| `main/scrl_rx_ids.h` | The 6 IDs that the frame logic reads: hardware filters of the SPI backends |
+| `main/scrl_rx_ids.h` | The IDs that the frame logic reads: hardware filters of the SPI backends |
 | `main/scrl_proc.*` | Frame logic: a cut-down `process_frame()` with the T-2CAN gates |
 | `main/scrl_settings.h` | Settings, the ported TSL6 settings and their JSON codec (host-tested) |
 | `main/scrl_scroll_ext.h` | Wheel, tick order and fixed interval around the shared Scroll Ack code (host-tested) |

@@ -3,7 +3,7 @@
  *
  * One poll task reads the chip: every 1 ms, or at once when the INT pin falls
  * (boards with an INT pin). The CAN task loads TX buffer 0 under the same SPI
- * lock. The six IDs of scrl_rx_ids.h are exact hardware filters: with two
+ * lock. The first six IDs of scrl_rx_ids.h are exact hardware filters: with two
  * receive buffers, the chip cannot hold the full Vehicle CAN rate for 1 ms.
  *
  * Bus-off: the MCP2515 recovers by itself and would then send what still
@@ -240,10 +240,10 @@ bool scrl_can_hw_start(bool listen_only) {
             mcp2515_std_mask(b);
             reg_write(MCP2515_RXM0SIDH, b, 4);
             reg_write(MCP2515_RXM1SIDH, b, 4);
-            static const uint8_t filter_reg[SCRL_RX_ID_COUNT] = {
+            static const uint8_t filter_reg[SCRL_RX_ID_COUNT_MCP2515] = {
                 MCP2515_RXF0SIDH, MCP2515_RXF1SIDH, MCP2515_RXF2SIDH,
                 MCP2515_RXF3SIDH, MCP2515_RXF4SIDH, MCP2515_RXF5SIDH};
-            for (unsigned i = 0; i < SCRL_RX_ID_COUNT; i++) {
+            for (unsigned i = 0; i < SCRL_RX_ID_COUNT_MCP2515; i++) {
                 mcp2515_std_id(SCRL_RX_IDS[i], b);
                 reg_write(filter_reg[i], b, 4);
             }

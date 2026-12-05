@@ -26,6 +26,7 @@
 // DI_speed. The firmware config.h leaves this ID to fsd_logic/fsd_handler.h,
 // which this build does not include (its name collides with the firmware header).
 #define SCRL_CAN_ID_DI_SPEED 0x257u
+#define SCRL_CAN_ID_LEFT_STALK 0x249u  // SCCM_leftStalk
 // The board has one bus. scroll_ack.h calls it can0.
 #define SCRL_BUS CAN_BUS_PRIMARY
 // The Tesla OTA gate reads 0x318. With traffic for this long and no 0x318, the
@@ -166,6 +167,12 @@ void scrl_proc_handle_frame(const CanFrame &frame) {
         s_rx_257++;
         fsd_handle_di_speed(&s_state, &frame);
         s_state.last_speed_tick_ms = now;
+        return;
+    }
+
+    // Left stalk button: it opens the wiper menu. Starts the manual hold.
+    if (frame.id == SCRL_CAN_ID_LEFT_STALK) {
+        scroll_ack_note_left_stalk(&s_scroll, frame, now);
         return;
     }
 

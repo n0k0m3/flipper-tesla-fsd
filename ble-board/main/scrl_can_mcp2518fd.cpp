@@ -12,7 +12,7 @@
  *   4. Real start: SYSCLK 20 MHz, nominal timing 80 % (ACAN2517FD search).
  *
  * The chip has no INT pin wired that the build may use (GPIO9 is INT0/XSTBY),
- * so one task polls it every 1 ms. The six IDs of scrl_rx_ids.h are exact
+ * so one task polls it every 1 ms. The IDs of scrl_rx_ids.h are exact
  * filters. Bus-off: the chip recovers by itself after 128 x 11 recessive bits
  * (2.8 ms) and would then send what waits in the TX FIFO. The task reads
  * CiTREC on every poll and puts the chip in Configuration mode with ABAT on
