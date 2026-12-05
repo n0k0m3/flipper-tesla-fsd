@@ -409,8 +409,13 @@ static void test_idle_validation(void) {
         CHECK(scroll_ack_step(&r, in, nat, 1000, &out) == ScrollAckAction::None,
               "%s -> no tick", bad[i].name);
         CHECK(r.last_block == ScrollAckBlock::NativeIdle, "%s reason", bad[i].name);
-        CHECK(feed(&r, in, 1100, &out) == ScrollAckAction::FirstTick,
-              "%s: prompt pair fires on the next idle frame", bad[i].name);
+        CHECK(feed(&r, in, 1100, &out) == ScrollAckAction::None,
+              "%s: the manual hold blocks the next idle frame", bad[i].name);
+        CHECK(r.last_block == ScrollAckBlock::NativeIdle, "%s hold reason", bad[i].name);
+        CHECK(feed(&r, in, 5999, &out) == ScrollAckAction::None,
+              "%s: held until 5 s after the input", bad[i].name);
+        CHECK(feed(&r, in, 6000, &out) == ScrollAckAction::FirstTick,
+              "%s: prompt pair fires when the hold ends", bad[i].name);
     }
     ScrollAckRuntime r = blank_runtime();
     CanFrame out;
@@ -728,14 +733,107 @@ static void test_timer_abort_and_failures(void) {
     CHECK(r.pairs_aborted == 1u, "abort counted");
     CHECK(feed(&r, in, 2200, &out, 6, 1) == ScrollAckAction::None, "AP back: timer restarts");
     CHECK(feed(&r, in, 4199, &out, 6, 1) == ScrollAckAction::None, "not due before full interval");
-    CHECK(feed(&r, in, 4200, &out, 6, 1) == ScrollAckAction::FirstTick, "pair one interval later");
+    // The wheel input at 2100 holds the first tick until 7100.
+    CHECK(feed(&r, in, 4200, &out, 6, 1) == ScrollAckAction::None, "due, but the manual hold runs");
+    CHECK(r.last_block == ScrollAckBlock::NativeIdle, "hold reason is native_idle");
+    CHECK(feed(&r, in, 7099, &out, 6, 1) == ScrollAckAction::None, "still held");
+    CHECK(feed(&r, in, 7100, &out, 6, 1) == ScrollAckAction::FirstTick, "pair when the hold ends");
     scroll_ack_complete(&r, ScrollAckAction::FirstTick, true);
-    CHECK(feed(&r, in, 4300, &out, 6, 1) == ScrollAckAction::SecondTick, "+1");
+    CHECK(feed(&r, in, 7200, &out, 6, 1) == ScrollAckAction::SecondTick, "+1");
     scroll_ack_complete(&r, ScrollAckAction::SecondTick, true);
-    CHECK(feed(&r, in, 6200, &out, 6, 1) == ScrollAckAction::FirstTick, "next pair on schedule");
+    CHECK(feed(&r, in, 9100, &out, 6, 1) == ScrollAckAction::FirstTick, "next pair on schedule");
     scroll_ack_complete(&r, ScrollAckAction::FirstTick, false);
-    CHECK(feed(&r, in, 6300, &out, 6, 1) == ScrollAckAction::None, "failed -1: no +1, no retry");
-    CHECK(feed(&r, in, 8200, &out, 6, 1) == ScrollAckAction::FirstTick, "next interval tries again");
+    CHECK(feed(&r, in, 9200, &out, 6, 1) == ScrollAckAction::None, "failed -1: no +1, no retry");
+    CHECK(feed(&r, in, 11100, &out, 6, 1) == ScrollAckAction::FirstTick, "next interval tries again");
+}
+
+static CanFrame stalk_frame(uint8_t button) {
+    CanFrame f;
+    memset(&f, 0, sizeof(f));
+    f.id = 0x249;
+    f.dlc = 4;
+    f.data[1] = (uint8_t)(button << 6);
+    return f;
+}
+
+static void test_manual_hold(void) {
+    ScrollAckInput in = good_input();
+    CanFrame out;
+
+    // The left stalk button (wiper menu) holds the first tick for 5 s.
+    ScrollAckRuntime r = blank_runtime();
+    scroll_ack_note_left_stalk(&r, stalk_frame(0), 900);
+    CHECK(!r.manual_hold, "released stalk button: no hold");
+    scroll_ack_note_left_stalk(&r, stalk_frame(1), 1000);
+    CHECK(feed(&r, in, 1100, &out) == ScrollAckAction::None, "stalk button: no tick");
+    CHECK(r.last_block == ScrollAckBlock::NativeIdle, "stalk hold reason");
+    CHECK(r.phase == ScrollAckPhase::Delay, "the prompt episode waits, it is not used up");
+    // The button stays down (wash): only the press edge counts.
+    scroll_ack_note_left_stalk(&r, stalk_frame(2), 3000);
+    CHECK(feed(&r, in, 5999, &out) == ScrollAckAction::None, "held until 5 s after the press");
+    CHECK(feed(&r, in, 6000, &out) == ScrollAckAction::FirstTick, "tick when the hold ends");
+    scroll_ack_note_left_stalk(&r, stalk_frame(0), 6050);
+    scroll_ack_note_left_stalk(&r, stalk_frame(1), 6100);
+    CHECK(r.manual_hold && r.manual_hold_until_ms == 11100u, "a new press starts a new hold");
+
+    // A short 0x249 frame is ignored.
+    r = blank_runtime();
+    CanFrame s = stalk_frame(1);
+    s.dlc = 1;
+    scroll_ack_note_left_stalk(&r, s, 1000);
+    CHECK(!r.manual_hold, "DLC 1: no hold");
+
+    // Each wheel input restarts the 5 s.
+    r = blank_runtime();
+    for (uint32_t t = 1000; t <= 3000; t += 1000) {
+        scroll_ack_note_das39b(&r, t, 6, 3);
+        CanFrame nat = idle_frame(t);
+        nat.data[2] = 0x01;  // driver turns the left wheel
+        CHECK(scroll_ack_step(&r, in, nat, t, &out) == ScrollAckAction::None, "input at %u", t);
+    }
+    CHECK(feed(&r, in, 7999, &out) == ScrollAckAction::None, "held 5 s after the last input");
+    CHECK(feed(&r, in, 8000, &out) == ScrollAckAction::FirstTick, "tick 5 s after the last input");
+
+    // The prompt clears during the hold (the driver's own scroll answers it): no tick.
+    r = blank_runtime();
+    scroll_ack_note_left_stalk(&r, stalk_frame(1), 1000);
+    CHECK(feed(&r, in, 1100, &out) == ScrollAckAction::None, "held");
+    CHECK(feed(&r, in, 2000, &out, 6, 1) == ScrollAckAction::None, "prompt cleared");
+    CHECK(feed(&r, in, 6500, &out, 6, 1) == ScrollAckAction::None, "no prompt after the hold: no tick");
+
+    // A pair that already started gets its balancing tick during a hold.
+    r = blank_runtime();
+    feed(&r, in, 1000, &out);
+    scroll_ack_complete(&r, ScrollAckAction::FirstTick, true);
+    scroll_ack_note_left_stalk(&r, stalk_frame(1), 1050);
+    CHECK(feed(&r, in, 1100, &out, 6, 1) == ScrollAckAction::SecondTick,
+          "the balancing tick goes out during the hold");
+
+    // An input while a gate is down still starts the hold.
+    r = blank_runtime();
+    ScrollAckInput off = in;
+    off.tx_allowed = false;
+    scroll_ack_note_das39b(&r, 1000, 6, 3);
+    CanFrame nat = idle_frame(1000);
+    nat.data[2] = 0x3F;
+    scroll_ack_step(&r, off, nat, 1000, &out);
+    CHECK(feed(&r, in, 1100, &out) == ScrollAckAction::None, "hold from an input with TX denied");
+
+    // Wrap-safe.
+    r = blank_runtime();
+    scroll_ack_note_left_stalk(&r, stalk_frame(1), 0xFFFFF000u);
+    CHECK(feed(&r, in, 0xFFFFFF00u, &out) == ScrollAckAction::None, "held before the wrap");
+    CHECK(feed(&r, in, 0x00000387u, &out) == ScrollAckAction::None, "held across the wrap");
+    CHECK(feed(&r, in, 0x00000388u, &out) == ScrollAckAction::FirstTick, "hold ends after the wrap");
+
+    // Timer mode: a due pair waits for the end of the hold.
+    r = blank_runtime();
+    ScrollAckInput tm = timer_input();
+    feed(&r, tm, 0, &out, 6, 1);
+    scroll_ack_note_left_stalk(&r, stalk_frame(1), 1500);
+    CHECK(feed(&r, tm, 2000, &out, 6, 1) == ScrollAckAction::None, "timer due, held");
+    CHECK(feed(&r, tm, 6499, &out, 6, 1) == ScrollAckAction::None, "timer still held");
+    CHECK(feed(&r, tm, 6500, &out, 6, 1) == ScrollAckAction::FirstTick, "timer pair when the hold ends");
 }
 
 static void test_timer_chassis_copy_ignored(void) {
@@ -821,6 +919,7 @@ int main(void) {
     test_settings_clamp();
     test_timer_ap_drop_rearms();
     test_timer_abort_and_failures();
+    test_manual_hold();
     test_timer_chassis_copy_ignored();
     test_timer_wrap_safe();
     test_mode_switch();

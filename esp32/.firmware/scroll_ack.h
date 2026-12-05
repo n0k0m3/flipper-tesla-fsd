@@ -31,6 +31,17 @@
  *     23 pairs in 57 s, 2.0-3.0 s apart; hands-on never reached 3.
  *   The default bytes and the 100 ms default gap match the TSL6 frames.
  *
+ * MANUAL HOLD
+ *   A tick while a wheel menu is open (wipers, mirrors, steering column)
+ *   changes that menu. So no first tick starts for SCROLL_ACK_MANUAL_HOLD_MS
+ *   after a driver input. Driver inputs are: a page-1 0x3C2 frame that is not
+ *   idle (any wheel turn, press or tilt), and a press of the left stalk button
+ *   (scroll_ack_note_left_stalk), which opens the wiper menu. The balancing
+ *   tick of a pair that already started still goes out. The TSL6 has the same
+ *   5 s hold (stock 0x9F64), started by the stalk button. The car does not
+ *   report a menu that the driver opened on the touchscreen, so the hold
+ *   starts there only at the first wheel input.
+ *
  * WHY FOLLOW NATIVE TRAFFIC
  *   The feature never generates a frame from nothing. It waits for the car's own
  *   0x3C2 page-1 broadcast and sends a modified copy right after it, so the
@@ -87,6 +98,8 @@
 #define SCROLL_ACK_SECOND_TIMEOUT_MS 2000u
 // A bus that showed 0x370 this recently is not Vehicle CAN.
 #define SCROLL_ACK_EPAS_WINDOW_MS 2000u
+// No first tick for this long after a driver input (TSL6: 5 s).
+#define SCROLL_ACK_MANUAL_HOLD_MS 5000u
 #define SCROLL_ACK_BUS_COUNT 2u
 // DAS_autopilotHandsOnState values that are a prompt (opendbc tesla_model3_party):
 // 3 REQD_VISUAL, 4 REQD_CHIME_1, 5 REQD_CHIME_2.
@@ -127,6 +140,9 @@ struct ScrollAckRuntime {
     uint32_t sent_count;       // successful ticks sent, diagnostics
     uint32_t pairs_aborted;    // first tick sent, balancing tick not sent
     uint8_t prompt_level;      // Prompt: hands-on value at the last first tick
+    bool manual_hold;          // a driver input holds the first tick
+    uint32_t manual_hold_until_ms;
+    bool lstalk_button;        // left stalk button state of the last 0x249
 };
 
 // A consistent snapshot of the TX gates for one native frame.
@@ -263,6 +279,32 @@ static inline void scroll_ack_note_epas(ScrollAckRuntime *runtime, CanBusId bus,
     runtime->epas_rx_ms[i] = rx_ms;
 }
 
+// A driver input at now_ms: hold the first tick for SCROLL_ACK_MANUAL_HOLD_MS.
+static inline void scroll_ack_note_manual(ScrollAckRuntime *runtime, uint32_t now_ms) {
+    runtime->manual_hold = true;
+    runtime->manual_hold_until_ms = now_ms + SCROLL_ACK_MANUAL_HOLD_MS;
+}
+
+// True while the manual hold runs. Wrap-safe: the flag clears at the end.
+static inline bool scroll_ack_manual_hold(ScrollAckRuntime *runtime, uint32_t now_ms) {
+    if (runtime->manual_hold && scroll_ack_due(now_ms, runtime->manual_hold_until_ms)) {
+        runtime->manual_hold = false;
+    }
+    return runtime->manual_hold;
+}
+
+// Feed each 0x249 (SCCM_leftStalk) frame. data[1] bits 7:6 are the stalk
+// button (owner capture 2026-11-20: 1 and 2 on a wiper button press, else 0).
+// Only the press edge starts the hold, so a car whose 0x249 keeps these bits
+// set does not hold forever.
+static inline void scroll_ack_note_left_stalk(ScrollAckRuntime *runtime,
+                                              const CanFrame &frame, uint32_t now_ms) {
+    if (frame.dlc < 2u) return;
+    bool pressed = (frame.data[1] & 0xC0u) != 0u;
+    if (pressed && !runtime->lstalk_button) scroll_ack_note_manual(runtime, now_ms);
+    runtime->lstalk_button = pressed;
+}
+
 static inline bool scroll_ack_is_vehicle_bus(const ScrollAckRuntime *runtime,
                                              CanBusId bus, uint32_t now_ms) {
     uint8_t i = (uint8_t)bus;
@@ -387,6 +429,9 @@ static inline ScrollAckAction scroll_ack_step(ScrollAckRuntime *runtime,
 
     ScrollAckBlock block = scroll_ack_gate_block(runtime, input, now_ms);
     bool idle = scroll_ack_source_idle(native);
+    // A wheel input starts the manual hold, in every phase and with any gate.
+    if (!idle) scroll_ack_note_manual(runtime, now_ms);
+    bool hold = scroll_ack_manual_hold(runtime, now_ms);
 
     if (runtime->phase == ScrollAckPhase::SecondPending) {
         bool timed_out = (int32_t)(now_ms - runtime->second_due_ms) >
@@ -434,8 +479,9 @@ static inline ScrollAckAction scroll_ack_step(ScrollAckRuntime *runtime,
             runtime->last_block = ScrollAckBlock::Timer;
             return ScrollAckAction::None;
         }
-        if (!idle) {
-            // Due, but the driver is using a wheel control. Try the next frame.
+        if (!idle || hold) {
+            // Due, but the driver uses a wheel control or used one in the
+            // last 5 s. Try the next frame.
             runtime->last_block = ScrollAckBlock::NativeIdle;
             return ScrollAckAction::None;
         }
@@ -482,8 +528,9 @@ static inline ScrollAckAction scroll_ack_step(ScrollAckRuntime *runtime,
             runtime->last_block = ScrollAckBlock::Delay;
             return ScrollAckAction::None;
         }
-        if (!idle) {
-            // Prompt is up, but the driver is using a wheel control. Try the next frame.
+        if (!idle || hold) {
+            // Prompt is up, but the driver uses a wheel control or used one
+            // in the last 5 s. Try the next frame.
             runtime->last_block = ScrollAckBlock::NativeIdle;
             return ScrollAckAction::None;
         }
