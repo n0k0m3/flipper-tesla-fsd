@@ -37,10 +37,13 @@
  *   after a driver input. Driver inputs are: a page-1 0x3C2 frame that is not
  *   idle (any wheel turn, press or tilt), and a press of the left stalk button
  *   (scroll_ack_note_left_stalk), which opens the wiper menu. The balancing
- *   tick of a pair that already started still goes out. The TSL6 has the same
- *   5 s hold (stock 0x9F64), started by the stalk button. The car does not
- *   report a menu that the driver opened on the touchscreen, so the hold
- *   starts there only at the first wheel input.
+ *   tick of a pair that already started still goes out. The TSL6 has a
+ *   similar 5 s hold (stock 0x9F64): the stalk button starts it, a left scroll
+ *   only extends it, and a left press ends it. The car does not report a menu
+ *   that the driver opened on the touchscreen, so the hold starts there only
+ *   at the first wheel input. The stalk bits are those of the cars with a
+ *   left stalk (TSL6 variants 1 to 4). On a car with no stalk the wiper
+ *   button is in other 0x3C2 page-1 bits, which this file does not read.
  *
  * WHY FOLLOW NATIVE TRAFFIC
  *   The feature never generates a frame from nothing. It waits for the car's own
@@ -73,7 +76,8 @@
  *
  * OWNERSHIP
  *   This file owns the episode state, the bus rule and frame building. The caller
- *   (main.cpp process_frame) owns the TX gates, feeds DAS and EPAS sightings,
+ *   (main.cpp process_frame) owns the TX gates, feeds DAS and EPAS sightings
+ *   (the BLE board also feeds 0x249),
  *   sends the frame on the bus it came from, and reports the result through
  *   scroll_ack_complete().
  */
@@ -295,13 +299,16 @@ static inline bool scroll_ack_manual_hold(ScrollAckRuntime *runtime, uint32_t no
 
 // Feed each 0x249 (SCCM_leftStalk) frame. data[1] bits 7:6 are the stalk
 // button (owner capture 2026-11-20: 1 and 2 on a wiper button press, else 0).
-// Only the press edge starts the hold, so a car whose 0x249 keeps these bits
-// set does not hold forever.
+// The press and the release each start the hold, so it lasts 5 s from the
+// release. Only the edges count, so a car whose 0x249 keeps these bits set
+// does not hold forever.
 static inline void scroll_ack_note_left_stalk(ScrollAckRuntime *runtime,
                                               const CanFrame &frame, uint32_t now_ms) {
     if (frame.dlc < 2u) return;
+    // End an old hold here too: scroll_ack_step does not run while Scroll Ack is off.
+    scroll_ack_manual_hold(runtime, now_ms);
     bool pressed = (frame.data[1] & 0xC0u) != 0u;
-    if (pressed && !runtime->lstalk_button) scroll_ack_note_manual(runtime, now_ms);
+    if (pressed != runtime->lstalk_button) scroll_ack_note_manual(runtime, now_ms);
     runtime->lstalk_button = pressed;
 }
 
