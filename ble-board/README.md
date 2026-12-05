@@ -158,8 +158,14 @@ Imported as they are: the car modules m2 to m5 and m8, the command dispatcher an
 | `gen/` | The TSL6 RAM globals at their stock offsets in 3 regions (3.2 KB), and the table of the BLE ROM functions |
 
 Rules:
-- The engine runs in the CAN task. It reads every received frame that the TSL6 filters pass and sends through `scrl_can_send_tsl6()`: only in Active (the same Listen-Only holds as for the ticks), any standard ID except `0x370`. `can_tx()` refuses `0x370` too, and the patched EPAS handler never sends it.
+- The engine runs in the CAN task. It reads every received frame that the TSL6 filters pass and sends through `scrl_can_send_tsl6()`: only in Active (the same Listen-Only holds as for the ticks), any standard ID except `0x370`. Since 0.7.0 the engine also sends nothing during in-car Autopark and during a Tesla software update, as the ticks. `can_tx()` refuses `0x370` too, and the patched EPAS handler never sends it.
 - The TSL6 scroll tick stays off (patched `tick_start`). The board's Scroll Ack is the only tick source. The app sends A1 (AP assist) to the board, not to the engine.
+- Since 0.7.0 the board's Scroll Ack stands in for the TSL6 tick in four places. Before, the TSL6 code saw "tick off" there and did nothing.
+  - The lane change confirm (TSL6 setting `fsd`) acts when Scroll Ack is on and the board is Active.
+  - The A0 status reply reports that same state as "tick on".
+  - A TSL6 request for the tick (a key gesture, a BLE remote button, the A1 command): off, on or toggle. It sets the Scroll Ack switch of the board, and the board saves it.
+  - All other TSL6 code still reads "tick off": the TSL6 tick timer, the follow-AP start and stop, and the torque gestures of the EPAS handler do not run.
+- Since 0.7.0 the tick and an engine wheel gesture do not use the same native `0x3C2` frame. When the engine has a gesture for the next page-1 frame, Scroll Ack sends no first tick on that frame.
 - The TSL6 app protocol: the board characteristic TSL6 (`000B`, write and notify, authenticated link only) carries the TSL6 frames both ways. A subscribe opens the engine link, as a good A8 password does on a TSL6, and the engine sends its A0 status. Every TSL6 command works as on the TSL6: settings (A3), car actions (A7), shortcuts (AB), BLE buttons (BA, BB), ambient light (B9), gauge stream (B0), CAN tool (C0, C1), vehicle and battery info (D0, D1, D2), BLE remotes (F0), factory reset (A4).
 - Settings: the engine keeps the TSL6 settings block. The Settings JSON key `tsl6` (28 bytes as hex: A3 bytes 24-35, then 59-74) mirrors it; firmware 0.5.0 took the settings only that way. The factory value has every car feature off.
 - A change that the TSL6 code makes itself (A3, key gestures) goes back to the board settings.
@@ -197,7 +203,7 @@ The manual hold keeps a tick out of an open wheel menu (wipers, mirrors, steerin
 - The car does not report a menu that the driver opened on the touchscreen. There the hold starts at the first wheel input, so one tick pair can move the menu before that.
 - The stalk button bits are those of cars with a left stalk. On a car with no stalk, the wiper button is in other `0x3C2` bits that the board does not read.
 - A stalk button press restarts the hold on each frame, for at most 30 s. A car that keeps the button bits set does not block the ticks forever.
-- A stalk button press that the TSL6 engine sends itself starts no hold. The board does not receive its own frames.
+- Since 0.7.0 a wheel gesture or a stalk button press that the TSL6 engine sends starts the hold too. Before, it did not: the board does not receive its own frames.
 - The longest wait before the board answers a prompt is 5 s plus the prompt delay. If the prompt escalates in that time, the board answers the new level.
 - Since 0.6.3, MCP2518FD boards pass `0x249` to the TSL6 car features engine, as TWAI boards always did. Its left stalk features can act there and can send edited `0x249` frames.
 - Not tested on the car. The 5 s value is the TSL6 value. The time that the car keeps the wiper menu open is not measured.

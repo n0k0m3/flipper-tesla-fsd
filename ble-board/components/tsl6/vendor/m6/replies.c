@@ -97,7 +97,7 @@ static void a0_fill_authed(a0_status_t *s)
     s->flags_b |= swc_mode32_get() << 6;
     s->flags_b |= flash_active_get() << 7;
 
-    s->flags_c = tick_is_on();
+    s->flags_c = port_tick_is_on(); /* port: the board's Scroll Ack */
     s->flags_c |= front_fog_strobe_get() << 1;
     s->flags_c |= front_fog_burst_get() << 2;
     s->flags_c |= rear_fog_strobe_get() << 3;

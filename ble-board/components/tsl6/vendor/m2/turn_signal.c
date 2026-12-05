@@ -121,7 +121,7 @@ uint32_t turn_signal_event(uint32_t x)
             return r;
         if (g_20004185 == 0)
             return r;
-        r = tick_is_on();
+        r = port_tick_is_on(); /* port: the board's Scroll Ack */
         if (r == 0)
             return 0;
         g_lc_side = (uint8_t)x;

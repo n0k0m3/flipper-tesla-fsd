@@ -15,6 +15,11 @@ Patches:
 - `m5/m5.h`: register uint32_t a0_ __asm__("a0") = (uint32_t)(v);     \
 - `m1/epas.c`: c[10] = frame_checksum_last(c);
 - `m8/tick.c`: r = uid_crc_ok();
+- `m8/tick.c`: g_tick_on = (uint8_t)on;
+- `m2/turn_signal.c`: r = tick_is_on();
+- `m6/replies.c`: s->flags_c = tick_is_on();
+- `m4/keys.c`: return tick_start((uint8_t)(tick_is_on() ^ 1), 1);
+- `m7/button.c`: return tick_start((uint8_t)(tick_is_on() ^ 1), 1);
 - `m4/keys.c`: if (key == 2) {
 - `m7/ble_cmd.c`: block removed: `    /\* OTA commands need no password\. \*/\n.*?        link`
 - `m7/ble_cmd.c`: block removed: `/\* AF: activation code.*?\n}\n`

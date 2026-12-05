@@ -96,7 +96,7 @@ void scrl_proc_init(const ScrlSettings &settings, uint32_t inhibit) {
     update_op_mode();
 }
 
-void scrl_proc_handle_frame(const CanFrame &frame) {
+void scrl_proc_handle_frame(const CanFrame &frame, bool engine_wheel_busy) {
     uint32_t now = scrl_millis();
     // True when a modified copy of this frame still tracks the car's live frame.
     bool fresh = fsd_tx_fresh(frame.rx_ms, now);
@@ -202,6 +202,7 @@ void scrl_proc_handle_frame(const CanFrame &frame) {
     in.gap_mean_ms = s_state.scroll_ack_gap_ms;
     in.interval_mean_ms = s_state.scroll_ack_interval_ms;
     in.rand = esp_random();
+    in.busy = engine_wheel_busy;
     // Board tick orders (alternate, random) become DOWN_UP or UP_DOWN here.
     in.pattern = scrl_ext_pattern(&s_scroll_ext, s_settings.pattern, in.rand);
 
@@ -225,6 +226,33 @@ void scrl_proc_handle_frame(const CanFrame &frame) {
                  act == ScrollAckAction::FirstTick ? "first" : "second",
                  can_bus_name(SCRL_BUS));
     }
+}
+
+bool scrl_proc_engine_tx_allowed(void) {
+    ProcLock lock;
+    return fsd_can_transmit(&s_state);
+}
+
+void scrl_proc_note_engine_tx(const CanFrame &frame) {
+    uint32_t now = scrl_millis();
+    ProcLock lock;
+    scroll_ack_note_sent(&s_scroll, frame, now);
+}
+
+bool scrl_proc_tick_on(void) {
+    ProcLock lock;
+    return s_settings.enabled && s_state.op_mode == OpMode_Active;
+}
+
+bool scrl_proc_set_enabled(bool on) {
+    ProcLock lock;
+    if (s_settings.enabled == on) return false;
+    s_settings.enabled = on;
+    scrl_settings_to_state(s_settings, &s_state);
+    scroll_ack_reset_episode(&s_scroll);
+    update_op_mode();
+    s_settings_gen.fetch_add(1);
+    return true;
 }
 
 ScrlSettings scrl_proc_get_settings(void) {

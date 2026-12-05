@@ -121,7 +121,13 @@ typedef struct {
     int (*ble_send)(uint16_t conn, const uint8_t *frame, uint16_t len);  /* one TSL6 frame to a phone link */
     void (*uid14)(uint8_t out[14]);                      /* the 14-byte ID that A0 reports, A4/A5/F0 check */
     const tsl6_central_ops_t *central;                   /* NULL: no BLE remotes */
+    int (*tick_is_on)(void);                             /* 1 = the board's Scroll Ack sends ticks. NULL: 0 */
+    void (*tick_request)(int on);                        /* a key, a remote or A1 asks for ticks: 0 off, 1 on, 2 toggle. NULL: ignored */
 } tsl6_hal_t;
+
+/* The TSL6 "scroll tick" state and switch, on the board's Scroll Ack (tsl6_engine.c). */
+uint8_t port_tick_is_on(void);
+void port_tick_request(uint32_t on);
 
 extern const tsl6_hal_t *port_hal;
 

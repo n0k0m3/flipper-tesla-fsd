@@ -162,7 +162,8 @@ uint32_t button_action(uint32_t code)
         /* Toggle, with the same condition as code 0x12. */
         if ((g_cfg[4] & 0x10) != 0 && (r = ap_active()) != 0)
         return r;
-        return tick_start((uint8_t)(tick_is_on() ^ 1), 1);
+        port_tick_request(2); /* port: toggle the board's Scroll Ack */
+        return 0;
     case 0x14:
         return ap_engage((uint8_t)(ap_active() ^ 1));
     case 0x15:

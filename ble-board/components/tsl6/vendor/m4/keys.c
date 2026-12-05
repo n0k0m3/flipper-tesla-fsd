@@ -101,7 +101,8 @@ static inline __attribute__((always_inline)) uint32_t key_click2(uint32_t key)
     case 73: t = 7; break;
     case 74: t = 6; break;
     case 87:
-        return tick_start((uint8_t)(tick_is_on() ^ 1), 1);
+        port_tick_request(2); /* port: toggle the board's Scroll Ack */
+        return 0;
     default:
         return 0;
     }

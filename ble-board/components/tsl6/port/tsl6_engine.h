@@ -53,6 +53,10 @@ void tsl6_cfg_set(const uint8_t in[TSL6_CFG_LEN]);
 /* Factory settings and tables. */
 void tsl6_factory_reset(void);
 
+/* 1 when the engine edits the next 0x3C2 page-1 frame (a wheel gesture waits).
+   The board must not put a tick on that frame. */
+int tsl6_wheel_busy(void);
+
 /* Frames that the engine handed to hal->send, since init. */
 uint32_t tsl6_tx_count(void);
 

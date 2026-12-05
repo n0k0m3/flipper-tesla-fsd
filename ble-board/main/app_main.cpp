@@ -277,7 +277,9 @@ static void can_task(void *) {
         if (scrl_can_receive(&frame, wait_ms)) {
             scrl_capture_can_feed(frame.id, frame.ext != 0u, frame.dlc, frame.data,
                                   frame.rx_ms ? frame.rx_ms : scrl_millis());
-            scrl_proc_handle_frame(frame);
+            // The engine runs after the tick block. Tell the tick block first
+            // when the engine edits this frame, so both do not copy it.
+            scrl_proc_handle_frame(frame, scrl_tsl6_wheel_busy());
             scrl_tsl6_frame(frame);
         }
 

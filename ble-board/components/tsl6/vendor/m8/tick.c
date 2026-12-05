@@ -79,8 +79,12 @@ uint32_t tick_start(uint32_t on, uint32_t notify)
     uint32_t r, n;
 
     if (on != 0) {
+        if (notify != 0)
+            port_tick_request(1); /* port: the board's Scroll Ack on */
         return 0; /* port: the board's Scroll Ack sends the ticks */
     }
+    if (notify != 0)
+        port_tick_request(0); /* port: the board's Scroll Ack off */
     g_tick_on = (uint8_t)on;
     r = tick_schedule();
     if (notify != 0)

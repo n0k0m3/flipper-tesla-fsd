@@ -20,6 +20,7 @@
 #include "scrl_central.h"
 #include "scrl_logbuf.h"
 #include "scrl_proc.h"
+#include "scrl_store.h"
 #include "tsl6_engine.h"
 
 static_assert(SCRL_TSL6_LEN == TSL6_CFG_LEN, "the board and the engine agree on the settings size");
@@ -30,6 +31,7 @@ static const char *NS = "tsl6";
 static nvs_handle_t s_nvs;
 static bool s_open;
 static bool s_changed;              // the engine changed its settings itself
+static bool s_enabled_changed;      // the engine turned Scroll Ack on or off: save the setting
 static uint32_t s_gen_seen = UINT32_MAX;
 static std::atomic<uint32_t> s_tx;
 static std::atomic<uint32_t> s_ble_dropped;  // events lost: the buffer was full
@@ -43,15 +45,19 @@ static uint32_t now_ticks(void) {
 }
 
 static int send(const tsl6_frame_t *f) {
-    // Listen-Only (the setting, a capture, an update, bus-off): the engine runs
-    // and sends nothing. Not counted as a refused send.
-    if (!scrl_proc_active()) return 0;
+    // Listen-Only (the setting, a capture, an update, bus-off), in-car Autopark
+    // or a Tesla software update: the engine runs and sends nothing. The same
+    // gates as for the ticks. Not counted as a refused send.
+    if (!scrl_proc_engine_tx_allowed()) return 0;
     CanFrame frame;
     memset(&frame, 0, sizeof(frame));
     frame.id = f->id;
     frame.dlc = f->dlc;
     memcpy(frame.data, f->data, sizeof(f->data));
     if (!scrl_can_send_tsl6(frame)) return 0;
+    // The board does not receive this frame. A wheel gesture or a stalk button
+    // press in it holds the next tick, like the driver's own input.
+    scrl_proc_note_engine_tx(frame);
     s_tx.fetch_add(1, std::memory_order_relaxed);
     return 1;
 }
@@ -134,10 +140,24 @@ static void ble_events(void) {
     }
 }
 static void settings_changed(void) { s_changed = true; }
+
+// The TSL6 code reads "the scroll tick runs" for some features (the lane
+// change confirm). The board's Scroll Ack is that tick.
+static int tick_is_on(void) { return scrl_proc_tick_on() ? 1 : 0; }
+
+// A TSL6 key gesture, remote button or A1 command turns the tick on or off:
+// that is the Scroll Ack switch here. Applied now, saved in scrl_tsl6_poll().
+static void tick_request(int on) {
+    bool want = on == 2 ? !scrl_proc_get_settings().enabled : on != 0;
+    if (!scrl_proc_set_enabled(want)) return;
+    s_enabled_changed = true;
+    scrl_log("TSL6 request: Scroll Ack %s", want ? "on" : "off");
+}
 static void reboot(void) {}
 
 static tsl6_hal_t s_hal = {now_ticks, send, store_read, store_write,
-                           log_line, settings_changed, reboot, ble_send, uid14, nullptr};
+                           log_line, settings_changed, reboot, ble_send, uid14, nullptr,
+                           tick_is_on, tick_request};
 
 void scrl_tsl6_init(uint8_t out_tsl6[SCRL_TSL6_LEN]) {
     esp_err_t err = nvs_open(NS, NVS_READWRITE, &s_nvs);
@@ -147,6 +167,10 @@ void scrl_tsl6_init(uint8_t out_tsl6[SCRL_TSL6_LEN]) {
     s_hal.central = scrl_central_ops();  // the BLE remotes of the TSL6
     tsl6_init(&s_hal);
     tsl6_cfg_get(out_tsl6);
+}
+
+bool scrl_tsl6_wheel_busy(void) {
+    return tsl6_wheel_busy() != 0;
 }
 
 void scrl_tsl6_frame(const CanFrame &frame) {
@@ -167,6 +191,10 @@ uint32_t scrl_tsl6_poll(void) {
         }
     }
     uint32_t next = tsl6_poll();
+    if (s_enabled_changed) {
+        s_enabled_changed = false;
+        scrl_store_save_settings(scrl_proc_get_settings());
+    }
     if (s_changed) {
         s_changed = false;
         uint8_t cur[SCRL_TSL6_LEN];

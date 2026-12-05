@@ -37,6 +37,9 @@ void scrl_tsl6_init(uint8_t out_tsl6[SCRL_TSL6_LEN]);
 /** One received frame. */
 void scrl_tsl6_frame(const CanFrame &frame);
 
+/** True when the engine edits the next 0x3C2 page-1 frame (a wheel gesture waits). CAN task only. */
+bool scrl_tsl6_wheel_busy(void);
+
 /**
  * Apply new settings from the app, run the timers that are due, and copy a
  * change that the engine made itself (TSL6 key gestures) back to the board

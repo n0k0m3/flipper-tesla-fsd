@@ -70,8 +70,30 @@ void tsl6_init(const tsl6_hal_t *hal)
     can_filter_platform(0);  /* stock can_init */
     links_init();
     features_init();
-    tick_init();  /* the TSL6 tick stays off (patched tick_start): the board has its own Scroll Ack */
+    tick_init();  /* the TSL6 tick stays off (patched tick.c): the board has its own Scroll Ack */
     light_init(); /* the light records: CAN 0x679 (whole car); the RF zone link has no radio here */
+}
+
+/* The lane change confirm and the status reply ask "does the scroll tick
+   run": the board's Scroll Ack answers. */
+uint8_t port_tick_is_on(void)
+{
+    return port_hal && port_hal->tick_is_on && port_hal->tick_is_on() ? 1 : 0;
+}
+
+/* A key gesture, a remote button or the A1 command turns the tick off (0),
+   on (1) or to the other state (2). */
+void port_tick_request(uint32_t on)
+{
+    if (port_hal && port_hal->tick_request)
+        port_hal->tick_request((int)on);
+}
+
+extern uint8_t g_gesture_code;  /* m2: the code that the next 0x3C2 page-1 frame gets */
+
+int tsl6_wheel_busy(void)
+{
+    return g_gesture_code != 0;
 }
 
 extern uint8_t port_reinit_wanted;  /* tsl6_stubs.c: the stock code asked for a chip reset */

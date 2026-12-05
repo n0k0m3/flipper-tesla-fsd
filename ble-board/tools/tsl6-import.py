@@ -47,8 +47,9 @@ INCLUDE = ["types.h", "tsl6.h", "resident.h"]
 
 # Functions copied from m1/main.c into vendor/m1/main_helpers.c. uid_crc_ok is
 # not copied: the port says "activated" (1), so every TSL6 command runs. The
-# TSL6 scroll tick stays off by a patch of tick_start (the board has its own
-# Scroll Ack).
+# TSL6 scroll tick stays off by the tick.c patches (the board has its own
+# Scroll Ack). tick_is_on reports the state of that Scroll Ack, so the TSL6
+# features that need the tick (the lane change confirm) work.
 M1_HELPERS = ["fixed_mode_get", "turn_state_get", "epas_torque_mode_get", "bus_age_clear", "bus_alive",
               "range_edge", "car_frames_seen", "platform_get", "frame_slot_copy", "tick_is_on"]
 
@@ -84,8 +85,26 @@ PATCHES = [
     ("m1/epas.c", "        c[10] = frame_checksum_last(c);\n        return can_tx(c);\n",
      "        c[10] = frame_checksum_last(c);\n        return 0; /* port: the 0x370 echo is never sent */\n", 1),
     # The TSL6 scroll tick never turns on: the board's Scroll Ack sends the ticks.
+    # A request with a beep (a key gesture, a remote button, the A1 command)
+    # turns the board's Scroll Ack on or off.
     ("m8/tick.c", "        r = uid_crc_ok();\n        if (r == 0)\n            return 0;\n",
+     "        if (notify != 0)\n            port_tick_request(1); /* port: the board's Scroll Ack on */\n"
      "        return 0; /* port: the board's Scroll Ack sends the ticks */\n", 1),
+    ("m8/tick.c", "    g_tick_on = (uint8_t)on;\n",
+     "    if (notify != 0)\n        port_tick_request(0); /* port: the board's Scroll Ack off */\n"
+     "    g_tick_on = (uint8_t)on;\n", 1),
+    # tick_is_on() stays 0: the TSL6 tick timer, the TSL6 tick and the torque
+    # gestures of epas.c never run. Only these callers read the state of the
+    # board's Scroll Ack: the lane change confirm, the status reply, and the
+    # two toggle requests (2 = toggle the setting).
+    ("m2/turn_signal.c", "        r = tick_is_on();\n",
+     "        r = port_tick_is_on(); /* port: the board's Scroll Ack */\n", 1),
+    ("m6/replies.c", "    s->flags_c = tick_is_on();\n",
+     "    s->flags_c = port_tick_is_on(); /* port: the board's Scroll Ack */\n", 1),
+    ("m4/keys.c", "        return tick_start((uint8_t)(tick_is_on() ^ 1), 1);\n",
+     "        port_tick_request(2); /* port: toggle the board's Scroll Ack */\n        return 0;\n", 1),
+    ("m7/button.c", "        return tick_start((uint8_t)(tick_is_on() ^ 1), 1);\n",
+     "        port_tick_request(2); /* port: toggle the board's Scroll Ack */\n        return 0;\n", 1),
     # Key 2, ten clicks: the vendor activation (UID CRC, boot flag). Not ported.
     ("m4/keys.c", "                if (key == 2) {\n                    uid_crc();\n                    bootflag_set_crc();\n                    r = tune_scale(0);\n                }\n",
      "                if (key == 2)\n                    r = tune_scale(0); /* port: no vendor activation */\n", 1),

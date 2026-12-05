@@ -29,8 +29,30 @@
 /** Set up the state: HW4 fixed, Listen-Only, the given settings. Call once. */
 void scrl_proc_init(const ScrlSettings &settings, uint32_t inhibit);
 
-/** Handle one received frame. CAN task only. */
-void scrl_proc_handle_frame(const CanFrame &frame);
+/**
+ * Handle one received frame. CAN task only.
+ * engine_wheel_busy: the TSL6 engine edits this 0x3C2 page-1 frame (it sends a
+ * wheel gesture on it), so no tick goes on it.
+ */
+void scrl_proc_handle_frame(const CanFrame &frame, bool engine_wheel_busy);
+
+/**
+ * The TX gates of the TSL6 engine frames: Active, no in-car Autopark, no Tesla
+ * software update. The same fsd_can_transmit() as for the ticks.
+ */
+bool scrl_proc_engine_tx_allowed(void);
+
+/** A frame that the TSL6 engine sent: a wheel gesture or a stalk button press starts the manual hold. */
+void scrl_proc_note_engine_tx(const CanFrame &frame);
+
+/** True when Scroll Ack is on and the board is Active: the TSL6 "tick on" state. */
+bool scrl_proc_tick_on(void);
+
+/**
+ * Turn Scroll Ack on or off, as the setting does (a TSL6 key gesture, remote
+ * button or A1 command). Returns true when the setting changed: save it then.
+ */
+bool scrl_proc_set_enabled(bool on);
 
 ScrlSettings scrl_proc_get_settings(void);
 
