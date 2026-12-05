@@ -35,8 +35,9 @@
  *   A tick while a wheel menu is open (wipers, mirrors, steering column)
  *   changes that menu. So no first tick starts for SCROLL_ACK_MANUAL_HOLD_MS
  *   after a driver input. Driver inputs are: a page-1 0x3C2 frame that is not
- *   idle (any wheel turn, press or tilt), and a press or release of the left
- *   stalk button (scroll_ack_note_left_stalk), which opens the wiper menu. The balancing
+ *   idle (any wheel turn, press or tilt), and the left stalk button while it
+ *   is down and at its release (scroll_ack_note_left_stalk). That button
+ *   opens the wiper menu. The balancing
  *   tick of a pair that already started still goes out. The TSL6 has a
  *   similar 5 s hold (stock 0x9F64): the stalk button starts it, a left scroll
  *   only extends it, and a left press ends it. The car does not report a menu
@@ -104,6 +105,8 @@
 #define SCROLL_ACK_EPAS_WINDOW_MS 2000u
 // No first tick for this long after a driver input (TSL6: 5 s).
 #define SCROLL_ACK_MANUAL_HOLD_MS 5000u
+// A stalk button press restarts the hold on each frame for at most this long.
+#define SCROLL_ACK_STALK_PRESS_MAX_MS 30000u
 #define SCROLL_ACK_BUS_COUNT 2u
 // DAS_autopilotHandsOnState values that are a prompt (opendbc tesla_model3_party):
 // 3 REQD_VISUAL, 4 REQD_CHIME_1, 5 REQD_CHIME_2.
@@ -147,6 +150,7 @@ struct ScrollAckRuntime {
     bool manual_hold;          // a driver input holds the first tick
     uint32_t manual_hold_until_ms;
     bool lstalk_button;        // left stalk button state of the last 0x249
+    uint32_t lstalk_press_ms;  // time of the last press edge
 };
 
 // A consistent snapshot of the TX gates for one native frame.
@@ -299,17 +303,20 @@ static inline bool scroll_ack_manual_hold(ScrollAckRuntime *runtime, uint32_t no
 
 // Feed each 0x249 (SCCM_leftStalk) frame. data[1] bits 7:6 are the stalk
 // button (owner capture 2026-11-20: 1 and 2 on a wiper button press, else 0).
-// The press and the release each start the hold, so it lasts 5 s from the
-// release of a press shorter than 5 s. Only the edges count, so a car whose
-// 0x249 keeps these bits set does not hold forever. Limit: a press held
-// longer than 5 s has no hold from press + 5 s to the release.
+// Each pressed frame and the release restart the hold, as on the TSL6, so it
+// lasts 5 s from the release. A press restarts it for at most
+// SCROLL_ACK_STALK_PRESS_MAX_MS, so a car whose 0x249 keeps these bits set
+// does not hold forever.
 static inline void scroll_ack_note_left_stalk(ScrollAckRuntime *runtime,
                                               const CanFrame &frame, uint32_t now_ms) {
     if (frame.dlc < 2u) return;
     // End an old hold here too: scroll_ack_step does not run while Scroll Ack is off.
     scroll_ack_manual_hold(runtime, now_ms);
     bool pressed = (frame.data[1] & 0xC0u) != 0u;
-    if (pressed != runtime->lstalk_button) scroll_ack_note_manual(runtime, now_ms);
+    if (pressed && !runtime->lstalk_button) runtime->lstalk_press_ms = now_ms;
+    bool in_press = pressed &&
+        (uint32_t)(now_ms - runtime->lstalk_press_ms) <= SCROLL_ACK_STALK_PRESS_MAX_MS;
+    if (in_press || pressed != runtime->lstalk_button) scroll_ack_note_manual(runtime, now_ms);
     runtime->lstalk_button = pressed;
 }
 

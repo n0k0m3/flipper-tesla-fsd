@@ -191,12 +191,12 @@ The board sends a tick only when all of these are true. They are the gates of th
 | Vehicle CAN | No `0x370` in the last 2 s |
 | Native frame fresh | The source `0x3C2` frame is at most 25 ms old. TWAI: the receive interrupt stamps the frame. MCP2515 and MCP2518FD: the stamp is the last poll (1 ms) that found the controller empty, so it is early, never late |
 | DAS sample fresh | The last `0x39B` is at most 1 s old, AP state 6 |
-| No manual hold | No driver input in the last 5 s. A driver input is a wheel turn, press or tilt (`0x3C2` page 1 not idle) or a press or release of the left stalk button (`0x249` `data[1]` bits 7:6, the wiper menu). It holds only the first tick of a pair. The status block reason is `native_idle`. MCP2515 boards do not receive `0x249` |
+| No manual hold | No driver input in the last 5 s. A driver input is a wheel turn, press or tilt (`0x3C2` page 1 not idle) or the left stalk button, while it is down and at its release (`0x249` `data[1]` bits 7:6, the wiper menu). It holds only the first tick of a pair. The status block reason is `native_idle`. MCP2515 boards do not receive `0x249` |
 
 The manual hold keeps a tick out of an open wheel menu (wipers, mirrors, steering column). The TSL6 has a similar 5 s hold. Limits:
 - The car does not report a menu that the driver opened on the touchscreen. There the hold starts at the first wheel input, so one tick pair can move the menu before that.
 - The stalk button bits are those of cars with a left stalk. On a car with no stalk, the wiper button is in other `0x3C2` bits that the board does not read.
-- A stalk button press held longer than 5 s has no hold from 5 s after the press to the release.
+- A stalk button press restarts the hold on each frame, for at most 30 s. A car that keeps the button bits set does not block the ticks forever.
 - A stalk button press that the TSL6 engine sends itself starts no hold. The board does not receive its own frames.
 - The longest wait before the board answers a prompt is 5 s plus the prompt delay. If the prompt escalates in that time, the board answers the new level.
 - Since 0.6.3, MCP2518FD boards pass `0x249` to the TSL6 car features engine, as TWAI boards always did. Its left stalk features can act there and can send edited `0x249` frames.

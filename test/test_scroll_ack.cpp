@@ -768,21 +768,27 @@ static void test_manual_hold(void) {
     CHECK(feed(&r, in, 1100, &out) == ScrollAckAction::None, "stalk button: no tick");
     CHECK(r.last_block == ScrollAckBlock::NativeIdle, "stalk hold reason");
     CHECK(r.phase == ScrollAckPhase::Delay, "the prompt episode waits, it is not used up");
-    // The button stays down (wash): a pressed frame with no edge does not restart the hold.
+    // The button stays down (wash): each pressed frame restarts the hold.
     scroll_ack_note_left_stalk(&r, stalk_frame(2), 3000);
-    CHECK(r.manual_hold_until_ms == 6000u, "no edge: the hold keeps its end");
-    // The release restarts it: the hold lasts 5 s from the release.
-    scroll_ack_note_left_stalk(&r, stalk_frame(0), 4000);
-    CHECK(feed(&r, in, 8999, &out) == ScrollAckAction::None, "held until 5 s after the release");
-    CHECK(feed(&r, in, 9000, &out) == ScrollAckAction::FirstTick, "tick when the hold ends");
-    scroll_ack_note_left_stalk(&r, stalk_frame(1), 9100);
-    CHECK(r.manual_hold && r.manual_hold_until_ms == 14100u, "a new press starts a new hold");
+    CHECK(r.manual_hold_until_ms == 8000u, "a pressed frame restarts the hold");
+    // A long press: no tick while the button is down.
+    for (uint32_t t = 3050; t <= 9000; t += 50) {
+        scroll_ack_note_left_stalk(&r, stalk_frame(1), t);
+        if (t % 1000u == 0u) CHECK(feed(&r, in, t, &out) == ScrollAckAction::None, "held at %u", t);
+    }
+    // The hold lasts 5 s from the release.
+    scroll_ack_note_left_stalk(&r, stalk_frame(0), 9050);
+    CHECK(feed(&r, in, 14049, &out) == ScrollAckAction::None, "held until 5 s after the release");
+    CHECK(feed(&r, in, 14050, &out) == ScrollAckAction::FirstTick, "tick when the hold ends");
+    scroll_ack_note_left_stalk(&r, stalk_frame(1), 14100);
+    CHECK(r.manual_hold && r.manual_hold_until_ms == 19100u, "a new press starts a new hold");
 
-    // Bits that stay set hold once, not forever.
+    // Bits that stay set hold for the press limit plus 5 s, not forever.
     r = blank_runtime();
-    for (uint32_t t = 1000; t <= 7000; t += 50) scroll_ack_note_left_stalk(&r, stalk_frame(1), t);
+    for (uint32_t t = 1000; t <= 36000; t += 50) scroll_ack_note_left_stalk(&r, stalk_frame(1), t);
+    CHECK(r.manual_hold_until_ms == 36000u, "stuck bits: the last restart is 30 s after the press");
     CHECK(!r.manual_hold, "stuck bits: the hold ends with no scroll_ack_step call");
-    CHECK(feed(&r, in, 7050, &out) == ScrollAckAction::FirstTick, "stuck bits: ticks go on");
+    CHECK(feed(&r, in, 36050, &out) == ScrollAckAction::FirstTick, "stuck bits: ticks go on");
 
     // A short 0x249 frame is ignored.
     r = blank_runtime();
