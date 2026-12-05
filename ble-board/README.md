@@ -191,9 +191,12 @@ The board sends a tick only when all of these are true. They are the gates of th
 | Vehicle CAN | No `0x370` in the last 2 s |
 | Native frame fresh | The source `0x3C2` frame is at most 25 ms old. TWAI: the receive interrupt stamps the frame. MCP2515 and MCP2518FD: the stamp is the last poll (1 ms) that found the controller empty, so it is early, never late |
 | DAS sample fresh | The last `0x39B` is at most 1 s old, AP state 6 |
-| No manual hold | No driver input in the last 5 s. A driver input is a wheel turn, press or tilt (`0x3C2` page 1 not idle) or a press of the left stalk button (`0x249` `data[1]` bits 7:6, the wiper menu). It holds only the first tick of a pair. The status block reason is `native_idle`. MCP2515 boards do not receive `0x249` |
+| No manual hold | No driver input in the last 5 s. A driver input is a wheel turn, press or tilt (`0x3C2` page 1 not idle) or a press or release of the left stalk button (`0x249` `data[1]` bits 7:6, the wiper menu). It holds only the first tick of a pair. The status block reason is `native_idle`. MCP2515 boards do not receive `0x249` |
 
-The manual hold keeps a tick out of an open wheel menu (wipers, mirrors, steering column). The TSL6 has the same 5 s hold. The car does not report a menu that the driver opened on the touchscreen: there the hold starts at the first wheel input, so one tick pair can move the menu before that.
+The manual hold keeps a tick out of an open wheel menu (wipers, mirrors, steering column). The TSL6 has a similar 5 s hold. Limits:
+- The car does not report a menu that the driver opened on the touchscreen. There the hold starts at the first wheel input, so one tick pair can move the menu before that.
+- The stalk button bits are those of cars with a left stalk. On a car with no stalk, the wiper button is in other `0x3C2` bits that the board does not read.
+- On MCP2518FD boards, the TSL6 car features engine now also receives `0x249`.
 
 The board stays in Listen-Only, whatever the setting says, while one of these is true:
 - 3 bus-off events since power-on. A Settings write that names `op_mode` 1 releases it. The count stays, so the next bus-off locks again.

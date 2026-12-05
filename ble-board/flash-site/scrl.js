@@ -56,7 +56,7 @@ const BLOCK_TEXT = {
   stale_das: "The last 0x39B frame is older than 1 s.",
   das_ap_state: "AP state is not 6.",
   das_hands_on: "No hands-on prompt.",
-  native_idle: "A steering wheel control is in use.",
+  native_idle: "A wheel control or the left stalk button was used in the last 5 s.",
   episode_done: "The ticks for this prompt are sent.",
   pair_aborted: "The second tick of a pair was not sent.",
   timer: "Timer mode: the interval runs.",
