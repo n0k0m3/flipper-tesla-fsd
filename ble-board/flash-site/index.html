@@ -288,8 +288,8 @@ footer p { margin: 0 0 6px; }
           </details>
         </div>
         <div class="step">
-          <h2><span class="n">3</span>Check and confirm the new image</h2>
-          <p>The new image runs in Listen-Only until you confirm it. With Vehicle CAN connected and the car awake, the CAN frame count must rise. If no frames arrive, do not confirm: the board goes back to the old image by itself.</p>
+          <h2><span class="n">3</span>Check the new image</h2>
+          <p>The new image works at once, with the saved settings. The board keeps it by itself after 1 minute. If the image restarts in that minute, the board goes back to the old image. With Vehicle CAN connected and the car awake, the CAN frame count must rise.</p>
         </div>
       </div>
       <div class="step" id="notes" hidden>
@@ -534,7 +534,7 @@ function bleRender() {
     const op = S.opMode === 1 ? (ble.has(F.ACTIVE) ? "Active" : "Active is set, but the board is held in Listen-Only") : "Listen-Only";
     const rows = [
       ["Board", `${SC.boardName(ble.info)} (${boardIdOf(ble)})`],
-      ["Firmware", `${i.fw || "?"}${pending ? `, not confirmed: it goes back to the old image in ${mmss(ble.pendingLeft())}` : ""}`],
+      ["Firmware", `${i.fw || "?"}${!pending ? "" : SC.otaTrial(i) ? `, on trial: the board keeps it in ${mmss(ble.pendingLeft())}` : `, not confirmed: it goes back to the old image in ${mmss(ble.pendingLeft())}`}`],
       ["Mode", op],
       ["CAN frames", `${S.rx.all} received${S.rxPin >= 0 ? `, RX on GPIO${S.rxPin}` : ""}`],
       ["CAN pins", ble.has(F.PINS_CHECKED) ? "named in this build: it can go to Active" : "not named in this build: Listen-Only pin probe"],
@@ -579,10 +579,16 @@ function bleRender() {
       "On an iPhone or iPad the page waits for the board after each write. The update takes about 2 to 4 minutes. Keep the screen on and the page open."));
   }
   if (pending && !sending) {
-    parts.push(el("div", { class: "box warn" },
-      el("strong", { text: "The new image is not confirmed. " }),
-      "It stays in Listen-Only. Check it now: with Vehicle CAN connected and the car awake, the CAN frame count must rise. ",
-      "If it does, confirm the image. If no frames arrive, do not confirm: the board goes back to the old image by itself."));
+    if (SC.otaTrial(ble.info)) {
+      parts.push(el("div", { class: "box ok" },
+        el("strong", { text: "The new image runs on trial. " }),
+        "It works as usual. The board keeps it by itself after 1 minute. The button keeps it now."));
+    } else {
+      parts.push(el("div", { class: "box warn" },
+        el("strong", { text: "The new image is not confirmed. " }),
+        "It stays in Listen-Only. Check it now: with Vehicle CAN connected and the car awake, the CAN frame count must rise. ",
+        "If it does, confirm the image. If no frames arrive, do not confirm: the board goes back to the old image by itself."));
+    }
   }
   box.replaceChildren(...parts);
 }
@@ -630,7 +636,7 @@ async function bleSend() {
     BU.check = { errors, warnings };
     if (errors.length) { bleSay("The board would refuse this image. The page sent nothing.", "bad"); return; }
     const extra = warnings.length ? `\n\n${warnings.join("\n")}` : "";
-    if (!confirm(`Send ${b.id} (firmware ${info.version}) to ${link.name}?\n\nThe car must be parked, with Autopilot off. The board stays in Listen-Only during the update and until you confirm the new image.${extra}`)) { bleSay(""); return; }
+    if (!confirm(`Send ${b.id} (firmware ${info.version}) to ${link.name}?\n\n${SC.otaTrial(link.info) ? "" : "The car must be parked, with Autopilot off: this board firmware (before 0.8.0) refuses the update if not. "}The board is in Listen-Only during the update: it sends no scroll ticks and no car features for a few minutes.${extra}`)) { bleSay(""); return; }
     BU.canStop = false; BU.stopAsked = false;
     prog.hidden = false; prog.value = 0;
     $("blelogbox").open = true;
@@ -646,7 +652,12 @@ async function bleSend() {
     });
     bleRender();
     const res = await job;
-    bleSay(res.pending ? "The new image runs. Check it, then confirm it." : "The board is back, but it runs the old image: it went back.", res.pending ? "ok" : "bad");
+    // Firmware 0.8.0 keeps a new image by itself, so "pending" can be over already: then the version tells.
+    const trial = SC.otaTrial(link.info);
+    const runsNew = res.pending || (trial && link.info.fw === info.version);
+    bleSay(!runsNew ? "The board is back, but it runs the old image: it went back."
+      : trial ? "The new image runs and works as usual. The board keeps it by itself after 1 minute."
+      : "The new image runs. Check it, then confirm it.", runsNew ? "ok" : "bad");
   } catch (e) {
     const more = e && e.nextChunk ? ` Send again: the page now writes ${e.nextChunk} bytes at a time.` : "";
     bleSay(`The update stopped: ${(e && e.message ? e.message : String(e)).replace(/\.$/, "")}. The board keeps its old image.${more}`, "bad");
@@ -660,7 +671,7 @@ async function bleSend() {
 async function bleConfirm() {
   const link = ble;
   if (!bleOn()) return;
-  if (link.status.rx.all === 0 && !confirm("The board received no CAN frames since it started. Confirm the new image anyway?")) return;
+  if (!SC.otaTrial(link.info) && link.status.rx.all === 0 && !confirm("The board received no CAN frames since it started. Confirm the new image anyway?")) return;
   try {
     bleSay("Confirming the image…");
     const ok = await link.confirmImage();

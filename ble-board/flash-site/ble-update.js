@@ -141,11 +141,11 @@ export class BoardLink {
   // How this browser sends OTA data to this board: "command", "response", or "" (it cannot).
   writeMode() { return SC.otaWriteMode(this.info, navigator.userAgent, navigator.maxTouchPoints || 0); }
 
-  // Seconds until an unconfirmed image goes back to the old one.
+  // Seconds until the trial of a new image ends: the board keeps it (firmware 0.8.0), or goes back (older).
   pendingLeft() {
     if (!this.status) return 0;
     const up = this.status.uptime + Math.floor((Date.now() - this.statusAt) / 1000);
-    return Math.max(0, O.CONFIRM_MS / 1000 - up);
+    return Math.max(0, (SC.otaTrial(this.info) ? O.TRIAL_MS : O.CONFIRM_MS) / 1000 - up);
   }
   async confirmImage() {
     await this.write("command", Uint8Array.of(SC.CMD.CONFIRM_IMAGE));
@@ -286,6 +286,6 @@ export class BoardLink {
       } catch (e) { lastErr = e; if (this.gattUp) this.device.gatt.disconnect(); await sleep(2000); }
     }
     this.expectRestart = false;
-    throw new Error(`the board did not come back (${lastErr ? errText(lastErr) : "no answer"}). Connect again and confirm the image. Without a confirm it goes back to the old image after 10 minutes`);
+    throw new Error(`the board did not come back (${lastErr ? errText(lastErr) : "no answer"}). Connect again and check the firmware version`);
   }
 }
