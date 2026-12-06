@@ -92,9 +92,10 @@ void scrl_ota_init(void) {
     if (running && esp_ota_get_state_partition(running, &state) == ESP_OK &&
         state == ESP_OTA_IMG_PENDING_VERIFY) {
         s_pending = true;
-        // An image that nobody confirmed must not send.
+        // Status flag only. The image works at once, with the saved settings.
         scrl_proc_set_inhibit(SCRL_INHIBIT_IMAGE_PENDING, true);
-        scrl_log("UPD  new image runs from %s - confirm it within 10 min", running->label);
+        scrl_log("UPD  new image runs from %s on trial for %u s", running->label,
+                 (unsigned)(SCRL_OTA_TRIAL_MS / 1000u));
     }
 }
 
@@ -103,8 +104,8 @@ bool scrl_ota_image_pending(void) {
     return s_pending;
 }
 
-bool scrl_ota_confirm(void) {
-    OtaLock lock;
+// Caller holds the lock.
+static bool confirm_image(const char *who) {
     if (!s_pending) return true;
     esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
     if (err != ESP_OK) {
@@ -113,8 +114,13 @@ bool scrl_ota_confirm(void) {
     }
     s_pending = false;
     scrl_proc_set_inhibit(SCRL_INHIBIT_IMAGE_PENDING, false);
-    scrl_log("UPD  image confirmed");
+    scrl_log("UPD  image confirmed (%s)", who);
     return true;
+}
+
+bool scrl_ota_confirm(void) {
+    OtaLock lock;
+    return confirm_image("command");
 }
 
 bool scrl_ota_active(void) {
@@ -125,10 +131,9 @@ bool scrl_ota_active(void) {
 static uint8_t begin_update(const uint8_t *data, size_t len) {
     if (len != 1u + 4u + 32u) return SCRL_OTA_ERR_REQUEST;
     if (s_active) return SCRL_OTA_ERR_STATE;
-    // Confirm the running image first. Else a second update could replace the
+    // The running image is on trial. A second update now could replace the
     // only image that is known to work.
     if (s_pending) return SCRL_OTA_ERR_PENDING;
-    if (!scrl_proc_parked()) return SCRL_OTA_ERR_NOT_PARKED;
 
     uint32_t size = (uint32_t)data[1] | ((uint32_t)data[2] << 8) | ((uint32_t)data[3] << 16) |
                     ((uint32_t)data[4] << 24);
@@ -266,7 +271,7 @@ void scrl_ota_link_lost(void) {
     stop_update(SCRL_OTA_ERR_LINK);
 }
 
-bool scrl_ota_tick(uint8_t *event) {
+bool scrl_ota_tick(uint8_t *event, bool ble_ready) {
     OtaLock lock;
     uint32_t now = scrl_millis();
     if (s_active && (uint32_t)(now - s_last_data_ms) > SCRL_OTA_IDLE_MS) {
@@ -274,13 +279,17 @@ bool scrl_ota_tick(uint8_t *event) {
         fill_event(event, SCRL_OTA_EVT_STOPPED, SCRL_OTA_ERR_TIMEOUT);
         return true;
     }
-    if (s_pending && !s_rollback_failed && (uint32_t)(now - s_boot_ms) > SCRL_OTA_CONFIRM_MS) {
-        // Nobody confirmed the new image. Go back to the old one. This call
-        // restarts the board and does not return when it works.
-        ESP_LOGW(TAG, "no confirm in time: roll back");
+    uint32_t up = (uint32_t)(now - s_boot_ms);
+    if (s_pending && ble_ready && up > SCRL_OTA_TRIAL_MS) {
+        // The image ran the trial with no reset, and a phone can reach it for
+        // the next update. Keep it. A failed flash write tries again next tick.
+        confirm_image("trial passed");
+    } else if (s_pending && !s_rollback_failed && up > SCRL_OTA_ROLLBACK_MS) {
+        // No BLE stack: nobody could update this image again. Go back to the
+        // old one. This call restarts the board and does not return when it works.
+        ESP_LOGW(TAG, "no BLE stack in the trial: roll back");
         esp_ota_mark_app_invalid_rollback_and_reboot();
-        // No other valid image. Keep this one running in Listen-Only. A confirm
-        // is still possible.
+        // No other valid image. Keep this one running. A confirm is still possible.
         s_rollback_failed = true;
         scrl_log("UPD  rollback not possible: no other valid image");
     }

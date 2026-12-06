@@ -88,6 +88,7 @@ static std::atomic<uint16_t> s_conn{BLE_HS_CONN_HANDLE_NONE};
 static std::atomic<bool> s_authenticated;
 static std::atomic<uint32_t> s_conn_ms;
 static std::atomic<bool> s_sub_live, s_sub_log, s_sub_ota, s_sub_capture, s_sub_tsl6;
+static std::atomic<bool> s_ready;  // advertising started at least once: a phone can reach the board
 static std::atomic<uint32_t> s_pair_until_ms;  // the pairing window closes at this time
 static std::atomic<bool> s_pair_open;
 
@@ -560,6 +561,7 @@ static void advertise(void) {
                                nullptr);
     }
     if (rc != 0) ESP_LOGE(TAG, "advertising failed: rc=%d", rc);
+    else s_ready.store(true);
 }
 
 // A bond or a subscription record did not fit into the store. The stock
@@ -780,7 +782,7 @@ void scrl_ble_tick(void) {
     host_beat_tick(now);
     // The update time limits run with or without a phone.
     uint8_t event[SCRL_OTA_EVENT_LEN];
-    if (scrl_ota_tick(event) && s_sub_ota.load()) notify(s_h_ota_ctrl, event, sizeof(event));
+    if (scrl_ota_tick(event, s_ready.load()) && s_sub_ota.load()) notify(s_h_ota_ctrl, event, sizeof(event));
 
     uint16_t conn = s_conn.load();
     if (conn == BLE_HS_CONN_HANDLE_NONE) return;

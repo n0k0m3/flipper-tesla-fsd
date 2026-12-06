@@ -211,7 +211,6 @@ The manual hold keeps a tick out of an open wheel menu (wipers, mirrors, steerin
 The board stays in Listen-Only, whatever the setting says, while one of these is true:
 - 3 bus-off events since power-on. A Settings write that names `op_mode` 1 releases it. The count stays, so the next bus-off locks again.
 - A BLE update runs.
-- A new image runs and is not confirmed.
 - The build has no TX path: the NanoH2 pins are not checked, or the build is `esp32-generic-twai-sniffer`.
 
 `0x318` is not confirmed on Vehicle CAN. If it is absent, the Tesla OTA gate never closes. The status flag `OTA_BLIND` reports this.
@@ -254,11 +253,14 @@ Security:
 
 ## BLE update
 
-1. Park the car. The board refuses an update when the car moves or AP is engaged.
+Since 0.8.0 an update can start at any time, also in a drive, as on the TSL6. The board is in Listen-Only during the update: no ticks and no car features for a few minutes. Before 0.8.0 the board refused an update when the car moved or AP was engaged, and a new image waited in Listen-Only for a confirm (10 minutes, then a rollback).
+
+1. Connect a paired phone.
 2. Send the image (`build/out/scrl-<build-id>.bin`) with the protocol in `main/scrl_ota.h`.
 3. The board checks the size, the SHA-256, the image, the chip and the board ID, then restarts into the new image. An image for another board fails with status `07` and the log line `UPD  image is for board ...`.
-4. Connect again and write command `05` within 10 minutes. The new image stays in Listen-Only until then.
-5. With no confirm, the board restarts and the bootloader goes back to the old image.
+4. The new image runs on trial for 1 minute. It works at once with the saved settings. The status flag `IMAGE_PENDING` is set, and the board refuses a second update.
+5. After the trial, with the BLE stack up, the board makes the image permanent by itself. Command `05` does the same at once.
+6. If the image resets in the trial, the bootloader goes back to the old image. The same happens when the BLE stack is not up after 2 minutes: nobody could update such an image again.
 
 Secure Boot is off on purpose. It burns eFuses for good.
 If both slots fail, flash the board over USB on the bench.
@@ -298,8 +300,8 @@ The design is "4. Firmware plan" in the private note `ble-board/design.md`.
 | Grove pin direction | Continuity check before the first power-up | Continuity check, plus a Listen-Only pin probe with both pins as inputs | The probe cannot drive a pin, and it gives a second answer |
 | Bus-off | Copy the recovery of `can_driver.cpp` | Delete the controller, wait 250 ms, start it again | A recovery in place would later send ticks that still wait in the controller |
 | Bonds | Keep at most 2 | Keep at most 2 and never delete one automatically | The stock handler drops the oldest bond. A stranger could use that to push the owner out |
-| Update gate "parked" | Speed 0, no AP state ≥ 3 | Speed 0 from a fresh `0x257`, AP state not 3 to 9. A silent bus passes. A bus that never showed `0x257` has no speed gate | `0x257` is not confirmed on Vehicle CAN, and the bench has no bus |
-| New image | Confirm within 10 minutes | Same, and the image stays in Listen-Only until the confirm | An image that nobody checked must not send |
+| Update gate "parked" | Speed 0, no AP state ≥ 3 | No gate since 0.8.0: an update starts at any time | The owner asked for it (2026-12-05): the TSL6 has no gate, and only a paired phone can update |
+| New image | Confirm within 10 minutes | Since 0.8.0 no confirm: the image works at once, and the board keeps it after a 1 minute trial with the BLE stack up | The owner asked for it (2026-12-05). The rollback stays for an image that resets or has no BLE |
 | Info characteristic | Read | Read, open (no pairing) | It holds only the version and the board ID |
 | Command | Reset counters, reboot, forget bonds, factory reset | The same, plus `05` confirm image and `06` set passkey | The design names the confirm but gives it no place. The owner asked for a way to change the passkey |
 | Passkey | Static, on a label | Random, made at first boot. A factory reset keeps it. A paired phone can set a new one | A new passkey after a factory reset shows only on the USB console, and in the car that locks the owner out of the board |
@@ -371,8 +373,8 @@ No car. USB power from a computer.
 | `pairing-window` | all | Wait more than 5 minutes after power-on. Try to pair a second phone. Then press the button and try again | The board refuses the bond before the press, and accepts it in the 2 minutes after the press |
 | `forget-bonds` | all | Hold the button for 5 s | The phone must pair again |
 | `factory-reset` | all | Send a factory reset from the control app. Pair again with the same label | The passkey on the label still works. The settings are the defaults |
-| `ble-update` | all | Send an app image over BLE. Connect again and confirm it in 10 minutes | The board runs the new image and the image is confirmed |
-| `update-rollback` | all | Send an app image over BLE and do not confirm it | After 10 minutes the board runs the old image again |
+| `ble-update` | all | Send an app image over BLE. Connect again after 1 minute | The board runs the new image, in the mode it had before, and `IMAGE_PENDING` is clear |
+| `update-rollback` | all | Send an app image over BLE and cut the power in the first minute of the new image | The board runs the old image again |
 | `update-wrong-board` | all | Send an app image for another board | The update stops with status `07` and the log line `UPD  image is for board ...` |
 | `bench-replay` | all | Replay a car capture into the board with a USB CAN adapter. Record the bus with a second adapter. Compare the `0x3C2` ticks with the T-2CAN output for the same replay | The ticks agree with the T-2CAN ticks |
 

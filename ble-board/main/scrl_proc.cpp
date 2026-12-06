@@ -32,12 +32,6 @@
 // The Tesla OTA gate reads 0x318. With traffic for this long and no 0x318, the
 // gate cannot close: report it.
 #define OTA_BLIND_AFTER_MS 5000u
-// No frame for this long: the bus is silent (bench, or the car sleeps).
-#define BUS_SILENT_MS 2000u
-// DI_vehicleSpeed raw value for 0 km/h (kph = raw * 0.08 - 40), and the band
-// around it that counts as standstill (0.5 km/h).
-#define SPEED_RAW_ZERO 500
-#define SPEED_RAW_STILL_BAND 6
 
 static SemaphoreHandle_t s_lock;
 static FSDState s_state;
@@ -50,7 +44,6 @@ static std::atomic<uint32_t> s_settings_gen;
 
 static uint32_t s_rx_3c2, s_rx_39b, s_rx_370, s_rx_257, s_rx_318, s_rx_129;
 static uint32_t s_first_rx_ms;  // 0 = no frame yet
-static uint32_t s_last_rx_ms;
 
 // In an unnamed namespace, with its own name: scrl_proc.cpp and scrl_ota.cpp
 // each had a file-scope "struct Lock" with inline members. The linker kept
@@ -67,7 +60,9 @@ struct ProcLock {
 
 // Effective op mode = the setting, unless something inhibits Active.
 static void update_op_mode(void) {
-    OpMode mode = (s_settings.op_mode == (uint8_t)OpMode_Active && s_inhibit == 0u)
+    // A new image on trial is a status flag only: it does not hold the board.
+    OpMode mode = (s_settings.op_mode == (uint8_t)OpMode_Active &&
+                   (s_inhibit & ~SCRL_INHIBIT_IMAGE_PENDING) == 0u)
                       ? OpMode_Active : OpMode_ListenOnly;
     if (s_state.op_mode != mode) {
         s_state.op_mode = mode;
@@ -106,7 +101,6 @@ void scrl_proc_handle_frame(const CanFrame &frame, bool engine_wheel_busy) {
     ProcLock lock;
     s_state.rx_count++;
     if (s_first_rx_ms == 0u) s_first_rx_ms = now == 0u ? 1u : now;
-    s_last_rx_ms = now;
 
     // Bus rule: a bus that carries 0x370 (EPAS) is not Vehicle CAN.
     if (usable && frame.id == CAN_ID_EPAS_STATUS) {
@@ -344,25 +338,4 @@ void scrl_proc_reset_counters(void) {
     s_scroll.pairs_aborted = 0;
     s_state.rx_count = 0;
     s_rx_3c2 = s_rx_39b = s_rx_370 = s_rx_257 = s_rx_318 = s_rx_129 = 0;
-}
-
-bool scrl_proc_parked(void) {
-    uint32_t now = scrl_millis();
-    ProcLock lock;
-    bool silent = s_first_rx_ms == 0u || (uint32_t)(now - s_last_rx_ms) > BUS_SILENT_MS;
-    if (silent) return true;
-
-    // AP engaged (3 to 6) or aborting (8, 9), from a fresh 0x39B.
-    bool das_fresh = s_scroll.das39b_seen &&
-                     (uint32_t)(now - s_scroll.das39b_rx_ms) <= SCROLL_ACK_DAS_FRESH_MS;
-    uint8_t ap = s_scroll.das39b_ap_state;
-    if (das_fresh && ap >= DAS_APSTATE_ENGAGED && ap <= DAS_APSTATE_ABORTED) return false;
-
-    // The bus has traffic. If this bus carries 0x257, the speed must be fresh,
-    // valid and zero. vehicle_speed_kph hides a reverse speed, so use the raw value.
-    if (!s_state.speed_seen) return true;  // 0x257 is not on this bus: no speed gate
-    if (!fsd_speed_valid(&s_state, now)) return false;
-    int delta = (int)s_state.di_speed_raw - SPEED_RAW_ZERO;
-    if (delta < 0) delta = -delta;
-    return delta <= SPEED_RAW_STILL_BAND;
 }

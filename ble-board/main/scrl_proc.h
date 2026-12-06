@@ -22,7 +22,7 @@
 // Reasons that hold the board in Listen-Only, whatever the op mode setting says.
 #define SCRL_INHIBIT_BUS_OFF       (1u << 0)  // 3 bus-off events in this power cycle
 #define SCRL_INHIBIT_BLE_OTA       (1u << 1)  // a BLE update runs
-#define SCRL_INHIBIT_IMAGE_PENDING (1u << 2)  // a new image runs and is not confirmed
+#define SCRL_INHIBIT_IMAGE_PENDING (1u << 2)  // a new image runs on trial. Status flag only: no Listen-Only hold
 #define SCRL_INHIBIT_NO_TX_PIN     (1u << 3)  // no TX path: pins not checked, or a Listen-Only build
 #define SCRL_INHIBIT_CAPTURE       (1u << 4)  // a capture runs (scrl_capture.h); never saved
 
@@ -81,8 +81,3 @@ void scrl_proc_fill_status(ScrlStatus *out);
 /** Reset the sent, aborted and frame counters. */
 void scrl_proc_reset_counters(void);
 
-/**
- * BLE update gate: true when the car does not move and AP is not engaged.
- * With no CAN traffic at all (bench, car asleep) the answer is true.
- */
-bool scrl_proc_parked(void);
