@@ -161,7 +161,7 @@ Rules:
 - The engine runs in the CAN task. It reads every received frame that the TSL6 filters pass and sends through `scrl_can_send_tsl6()`: only in Active (the same Listen-Only holds as for the ticks), any standard ID except `0x370`. Since 0.7.0 the engine also sends nothing during in-car Autopark and during a Tesla software update, as the ticks. `can_tx()` refuses `0x370` too, and the patched EPAS handler never sends it.
 - The TSL6 scroll tick stays off (patched `tick_start`). The board's Scroll Ack is the only tick source. The app sends A1 (AP assist) to the board, not to the engine.
 - Since 0.7.0 the board's Scroll Ack stands in for the TSL6 tick in four places. Before, the TSL6 code saw "tick off" there and did nothing.
-  - The lane change confirm (TSL6 setting `fsd`) acts when Scroll Ack is on and the board is Active.
+  - The lane change confirm (the app setting "EAP assist", TSL6 setting ID `fsd`) acts when Scroll Ack is on and the board is Active.
   - The A0 status reply reports that same state as "tick on".
   - A TSL6 request for the tick (a key gesture, a BLE remote button, the A1 command): off, on or toggle. It sets the Scroll Ack switch of the board, and the board saves it.
   - All other TSL6 code still reads "tick off": the TSL6 tick timer, the follow-AP start and stop, and the torque gestures of the EPAS handler do not run.
