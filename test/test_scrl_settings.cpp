@@ -33,6 +33,7 @@ static void test_defaults(void) {
     ScrlSettings s = scrl_settings_defaults();
     CHECK(!s.enabled, "Scroll Ack is off by default");
     CHECK(s.op_mode == OpMode_ListenOnly, "Listen-Only by default");
+    CHECK(!s.torque, "Torque Ack off by default");
     CHECK(s.mode == SCROLL_ACK_MODE_PROMPT, "Prompt mode by default");
     CHECK(s.pattern == SCROLL_ACK_PATTERN_DOWN_UP, "-1 then +1 by default");
     CHECK(s.delay_ms == 600 && s.gap_ms == 100 && s.interval_ms == 2500, "default times");
@@ -51,13 +52,14 @@ static void test_round_trip(void) {
     s.gap_ms = 250;
     s.interval_ms = 4000;
     s.op_mode = OpMode_Active;
+    s.torque = true;
     s.feat[SCRL_F_LR] = 2;
     s.feat[SCRL_F_RAND] = 0;
     char json[SCRL_SETTINGS_JSON_MAX];
     size_t n = scrl_settings_to_json(s, json, sizeof(json));
     CHECK(n > 0 && n == strlen(json), "to_json returns the length");
     CHECK(strcmp(json, "{\"enabled\":true,\"mode\":1,\"pattern\":2,\"delay_ms\":1234,"
-                       "\"gap_ms\":250,\"interval_ms\":4000,\"op_mode\":1,"
+                       "\"gap_ms\":250,\"interval_ms\":4000,\"op_mode\":1,\"torque\":1,"
                        "\"lr\":2,\"rand\":0,"
                        "\"tsl6\":\"0000ff01010000000101000000000000000000000000000000000000\"}") == 0,
           "exact JSON text: %s", json);
@@ -219,6 +221,7 @@ static void test_rejects(void) {
         {"{\"gap_ms\":true}", ScrlSettingsParse::BadValue},
         {"{\"enabled\":2}", ScrlSettingsParse::BadValue},
         {"{\"op_mode\":2}", ScrlSettingsParse::BadValue},
+        {"{\"torque\":2}", ScrlSettingsParse::BadValue},
         {"{\"op_mode\":true}", ScrlSettingsParse::BadValue},
         {"{\"volume\":3}", ScrlSettingsParse::UnknownKey},
         {"{\"a_key_name_longer_than_31_chars_x\":3}", ScrlSettingsParse::Syntax},
@@ -238,6 +241,20 @@ static void test_rejects(void) {
     const char *text = "{\"gap_ms\":300}{\"op_mode\":1}";
     CHECK(scrl_settings_from_json(text, 14, &s) == ScrlSettingsParse::Ok && s.gap_ms == 300 &&
               s.op_mode == OpMode_ListenOnly, "only len bytes are read");
+}
+
+static void test_torque(void) {
+    ScrlSettings s = scrl_settings_defaults();
+    const char *on = "{\"torque\":true}";
+    CHECK(scrl_settings_from_json(on, strlen(on), &s) == ScrlSettingsParse::Ok && s.torque &&
+              !s.enabled && s.op_mode == OpMode_ListenOnly,
+          "torque true changes only the Torque Ack switch");
+    const char *off = "{\"torque\":0}";
+    CHECK(scrl_settings_from_json(off, strlen(off), &s) == ScrlSettingsParse::Ok && !s.torque,
+          "torque takes 0 and 1");
+    ScrlSettings a = scrl_settings_defaults(), b = a;
+    b.torque = true;
+    CHECK(!scrl_settings_equal(a, b), "equal sees the Torque Ack switch");
 }
 
 static void test_op_mode_named(void) {
@@ -309,6 +326,7 @@ int main(void) {
     test_clamp();
     test_rejects();
     test_op_mode_named();
+    test_torque();
     test_passkey_digits();
     test_to_state();
     printf("\n%d passed, %d failed\n", g_pass, g_fail);

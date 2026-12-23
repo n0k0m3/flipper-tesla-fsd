@@ -1,6 +1,7 @@
 #pragma once
 /*
- * scrl_can.h — glue for the one bus of the board (Vehicle CAN).
+ * scrl_can.h — glue for the one bus of the board (Vehicle CAN; a bus with
+ * 0x370 gets Torque Ack only).
  *
  * The backend (TWAI, MCP2515 or MCP2518FD, see scrl_can_hw.h) stamps each
  * received frame and puts it in a queue. One task (the CAN task) owns
@@ -21,6 +22,13 @@
 // The TSL6 engine sends the IDs of the features that the owner turned on. It
 // never sends 0x370: the EPAS torque echo faulted the car (traction, VDC).
 #define SCRL_CAN_TSL6_DENIED_ID 0x370u
+// The only ID that Torque Ack may send (scrl_torque.h).
+#define SCRL_CAN_TORQUE_ID 0x370u
+// The CAN task removes an echo that is in the controller for this long. It
+// looks at every received frame, and every 2 ms while an echo is there. This
+// is a backstop for a bus that stays busy, not a hard limit: the task itself
+// can be late. The limit that the controller keeps is "one attempt".
+#define SCRL_CAN_ECHO_MAX_MS 10u
 // Bus-off events in one power cycle before the board locks itself to Listen-Only.
 #define SCRL_CAN_BUS_OFF_LIMIT 3u
 // Wait this long after a bus-off before the controller restarts.
@@ -66,6 +74,39 @@ bool scrl_can_send(const CanFrame &frame);
 
 /** Queue one frame of the TSL6 engine: any standard ID except SCRL_CAN_TSL6_DENIED_ID. */
 bool scrl_can_send_tsl6(const CanFrame &frame);
+
+/**
+ * Mark the bus as one that carries 0x370, for the rest of the power cycle.
+ * From then on scrl_can_send() and scrl_can_send_tsl6() refuse every frame,
+ * whatever the caller thinks of the bus.
+ */
+void scrl_can_set_torque_bus(void);
+
+/**
+ * True when the bus is marked and the running controller was started before
+ * the mark. The CAN task then starts the controller again: a controller that
+ * started on a marked bus sends each frame one time only (no retransmission),
+ * and its queue holds no frame from before the mark.
+ */
+bool scrl_can_restart_wanted(void);
+
+/**
+ * Queue one Torque Ack frame (an echo): SCRL_CAN_TORQUE_ID only. Refused
+ * unless the bus is marked, the controller started after the mark, the
+ * backend is TWAI, and no other echo is still in the controller.
+ */
+bool scrl_can_send_torque(const CanFrame &frame);
+
+/** True while an echo is in the controller: queued, and not sent or failed yet. */
+bool scrl_can_echo_pending(void);
+
+/**
+ * True when an echo is in the controller for SCRL_CAN_ECHO_MAX_MS or longer.
+ * The CAN task then stops the controller, which removes the frame. If the
+ * frame is on the wire at that moment, the stop cuts it: the other nodes see
+ * a bus error for it.
+ */
+bool scrl_can_echo_overdue(uint32_t now_ms);
 
 /** Report a bus-off, once per event. On an event the controller is already stopped. */
 ScrlCanEvent scrl_can_poll_event(void);

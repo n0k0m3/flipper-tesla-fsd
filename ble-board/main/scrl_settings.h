@@ -10,8 +10,11 @@
  * JSON in:  one flat object. Each key is optional. A write changes only the
  *           keys it names. Any error rejects the whole write.
  *   {"enabled":true,"mode":0,"pattern":0,"delay_ms":600,"gap_ms":100,
- *    "interval_ms":2500,"op_mode":0}
- * Numbers are unsigned integers. "enabled" takes true, false, 1 or 0.
+ *    "interval_ms":2500,"op_mode":0,"torque":0}
+ * Numbers are unsigned integers. "enabled" and "torque" take true, false, 1 or 0.
+ * "torque" is the Torque Ack switch (scrl_torque.h). It acts only on a bus
+ * that carries 0x370. The board writes it as 0 or 1: the control app before
+ * this key takes an unknown key only as a small integer.
  * "op_mode" takes only 0 (Listen-Only) or 1 (Active).
  * "pattern" also takes the board values 4 (alternate) and 5 (random).
  *
@@ -86,6 +89,7 @@ struct ScrlSettings {
     uint16_t gap_ms;       // gap between the ticks  (NVS scrGap)
     uint16_t interval_ms;  // Timer interval mean    (NVS scrInt)
     uint8_t op_mode;       // OpMode_ListenOnly / OpMode_Active (NVS opMode)
+    bool torque;           // Torque Ack switch, scrl_torque.h (NVS torque)
     uint8_t feat[SCRL_F_COUNT];  // ported TSL6 features (NVS blob feat)
     uint8_t tsl6[SCRL_TSL6_LEN];  // TSL6 engine settings (NVS blob tsl6)
 };
@@ -109,6 +113,7 @@ static inline ScrlSettings scrl_settings_defaults(void) {
     s.gap_ms = SCROLL_ACK_GAP_DEFAULT_MS;
     s.interval_ms = SCROLL_ACK_INTERVAL_DEFAULT_MS;
     s.op_mode = (uint8_t)OpMode_ListenOnly;
+    s.torque = false;
     for (int i = 0; i < (int)SCRL_F_COUNT; i++) s.feat[i] = SCRL_FEATURE_DEFS[i].def;
     memcpy(s.tsl6, SCRL_TSL6_FACTORY, sizeof(s.tsl6));
     return s;
@@ -147,6 +152,7 @@ static inline bool scrl_settings_equal(const ScrlSettings &a, const ScrlSettings
     return a.enabled == b.enabled && a.mode == b.mode && a.pattern == b.pattern &&
            a.delay_ms == b.delay_ms && a.gap_ms == b.gap_ms &&
            a.interval_ms == b.interval_ms && a.op_mode == b.op_mode &&
+           a.torque == b.torque &&
            memcmp(a.feat, b.feat, sizeof(a.feat)) == 0 &&
            memcmp(a.tsl6, b.tsl6, sizeof(a.tsl6)) == 0;
 }
@@ -155,10 +161,10 @@ static inline bool scrl_settings_equal(const ScrlSettings &a, const ScrlSettings
 static inline size_t scrl_settings_to_json(const ScrlSettings &s, char *out, size_t size) {
     int n = snprintf(out, size,
                      "{\"enabled\":%s,\"mode\":%u,\"pattern\":%u,\"delay_ms\":%u,"
-                     "\"gap_ms\":%u,\"interval_ms\":%u,\"op_mode\":%u",
+                     "\"gap_ms\":%u,\"interval_ms\":%u,\"op_mode\":%u,\"torque\":%u",
                      s.enabled ? "true" : "false", (unsigned)s.mode, (unsigned)s.pattern,
                      (unsigned)s.delay_ms, (unsigned)s.gap_ms, (unsigned)s.interval_ms,
-                     (unsigned)s.op_mode);
+                     (unsigned)s.op_mode, s.torque ? 1u : 0u);
     if (n <= 0 || (size_t)n >= size) return 0u;
     size_t len = (size_t)n;
     for (int i = 0; i < (int)SCRL_F_COUNT; i++) {
@@ -312,6 +318,9 @@ static inline ScrlSettingsParse scrl_settings_from_json(const char *buf, size_t 
             if (strcmp(key, "enabled") == 0) {
                 if (value > 1u) return ScrlSettingsParse::BadValue;
                 next.enabled = value == 1u;
+            } else if (strcmp(key, "torque") == 0) {
+                if (value > 1u) return ScrlSettingsParse::BadValue;
+                next.torque = value == 1u;
             } else if (feature >= 0) {
                 const ScrlFeatureDef &def = SCRL_FEATURE_DEFS[feature];
                 if (was_bool && def.max != 1u) return ScrlSettingsParse::BadValue;
@@ -320,7 +329,7 @@ static inline ScrlSettingsParse scrl_settings_from_json(const char *buf, size_t 
                 if (value > def.max) return ScrlSettingsParse::BadValue;
                 next.feat[feature] = (uint8_t)value;
             } else if (was_bool) {
-                return ScrlSettingsParse::BadValue;  // only "enabled" and 0/1 features are booleans
+                return ScrlSettingsParse::BadValue;  // only the switches and 0/1 features are booleans
             } else if (strcmp(key, "mode") == 0) {
                 next.mode = scrl_sat_u8(value);
             } else if (strcmp(key, "pattern") == 0) {

@@ -7,9 +7,11 @@
  * it frames. The BLE task reads and writes settings and reads the status. One
  * mutex inside guards both.
  *
- * The board sends only Scroll Ack ticks (0x3C2). It links fsd_handler.cpp for
- * the frame parsers and the gate functions, and calls none of its modify or
- * echo handlers.
+ * On Vehicle CAN the board sends Scroll Ack ticks (0x3C2) and the TSL6 engine
+ * frames. On a bus that carries 0x370 (Party CAN) it sends only Torque Ack
+ * frames (scrl_torque.h): no tick and no engine frame, for the rest of the
+ * power cycle. It links fsd_handler.cpp for the frame parsers and the gate
+ * functions, and calls none of its modify or echo handlers.
  */
 
 #include <stdbool.h>
@@ -37,8 +39,16 @@ void scrl_proc_init(const ScrlSettings &settings, uint32_t inhibit);
 void scrl_proc_handle_frame(const CanFrame &frame, bool engine_wheel_busy);
 
 /**
+ * The CAN controller stopped or started (mode change, bus-off, a late echo).
+ * Torque Ack proves the car frames again, and the bus watch starts again at
+ * the next frame.
+ */
+void scrl_proc_note_can_restart(void);
+
+/**
  * The TX gates of the TSL6 engine frames: Active, no in-car Autopark, no Tesla
- * software update. The same fsd_can_transmit() as for the ticks.
+ * software update (the same fsd_can_transmit() as for the ticks), a complete
+ * bus watch (scrl_bus_watch.h), and no 0x370 on this bus in this power cycle.
  */
 bool scrl_proc_engine_tx_allowed(void);
 

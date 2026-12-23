@@ -13,6 +13,8 @@
 #include "esp_log.h"
 #include "esp_twai.h"
 #include "esp_twai_onchip.h"
+#include "freertos/semphr.h"
+#include "freertos/timers.h"
 
 #include "scrl_board.h"
 #include "soc/soc.h"  // APB_CLK_FREQ
@@ -128,8 +130,12 @@ static void release_pins(void) {
 #endif
 }
 
+static SemaphoreHandle_t s_timer_sync;
+
 void scrl_can_hw_init(void) {
     release_pins();
+    s_timer_sync = xSemaphoreCreateBinary();
+    configASSERT(s_timer_sync);
 }
 
 // Bit timing. Named here, so that a driver update cannot move it.
@@ -167,7 +173,10 @@ bool scrl_can_hw_start(bool listen_only) {
     cfg.io_cfg.bus_off_indicator = GPIO_NUM_NC;
     cfg.bit_timing.bitrate = CONFIG_SCRL_CAN_BITRATE;
     cfg.bit_timing.sp_permill = 750;
-    cfg.fail_retry_cnt = -1;  // normal CAN retransmission, as on the T-2CAN
+    // Normal CAN retransmission, as on the T-2CAN. On a bus with 0x370 the
+    // board sends only Torque Ack echoes, and each one gets one attempt: an
+    // echo that goes out late has a counter that the car already used.
+    cfg.fail_retry_cnt = scrl_can_torque_bus() ? 0 : -1;
     cfg.tx_queue_depth = TX_SLOTS;
     cfg.flags.enable_listen_only = listen_only ? 1u : 0u;
 
@@ -202,10 +211,32 @@ bool scrl_can_hw_start(bool listen_only) {
     return true;
 }
 
+// The interrupt handler of the driver hands its "transmit queue empty" note to
+// the FreeRTOS timer task (xEventGroupSetBitsFromISR), and twai_node_delete()
+// frees the event group of that note. So no such note may still wait when the
+// node goes. The timer task runs its calls in their order: when a call of ours
+// came back, every call before it ran.
+//
+// Both waits have no time limit: a node that goes too early is the fault to
+// prevent, and the node is already disabled and silent while the CAN task
+// waits. The CAN task is pinned to one core (app_main.cpp), so the interrupt
+// handler of the node runs on that core and is not in its middle here.
+static void timer_task_sync(void *, uint32_t) {
+    xSemaphoreGive(s_timer_sync);
+}
+
+static void wait_for_timer_task(void) {
+    while (xTimerPendFunctionCall(timer_task_sync, nullptr, 0, portMAX_DELAY) != pdPASS) {
+    }
+    xSemaphoreTake(s_timer_sync, portMAX_DELAY);
+}
+
 void scrl_can_hw_stop(void) {
     if (s_node) {
         // In bus-off the driver already counts the node as stopped: only delete it.
+        // The disable turns the interrupt off: after it no new note comes.
         if (!s_node_bus_off.load()) twai_node_disable(s_node);
+        wait_for_timer_task();
         esp_err_t err = twai_node_delete(s_node);
         // A node that is not deleted keeps the controller: no later start works.
         if (err != ESP_OK) ESP_LOGE(TAG, "twai_node_delete: %s", esp_err_to_name(err));
