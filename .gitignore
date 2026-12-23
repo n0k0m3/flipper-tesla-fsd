@@ -31,6 +31,7 @@ test/test_scrl_scroll_ext
 test/test_scrl_capture
 test/test_scrl_torque
 test/test_scrl_bus_watch
+test/test_bench_car
 test/scrl_vectors
 *.dSYM/
 /.vs
