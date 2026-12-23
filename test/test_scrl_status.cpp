@@ -63,13 +63,14 @@ static void test_status_json_worst_case(void) {
     st.scroll.last_tx_allowed = false;    // "false" is longer than "true"
     st.scroll.timer_armed = false;
     st.op_mode = 1;
-    st.flags = 0xFFFFu;
+    st.flags = 0xFFFFFFFFu;  // the text holds only the defined bits
     st.reset_reason = 0xFFu;
     st.rx_pin = -128;
     char json[SCRL_STATUS_JSON_MAX + 1u];
     size_t n = scrl_status_json(st, json, sizeof(json));
     CHECK(n > 0, "the longest status fits in %u bytes", (unsigned)SCRL_STATUS_JSON_MAX);
     CHECK(n <= SCRL_STATUS_JSON_MAX, "length %u", (unsigned)n);
+    CHECK(strstr(json, "\"flags\":8388607,") != nullptr, "flags: the 23 defined bits: %s", json);
     printf("  longest status JSON: %u of %u bytes\n", (unsigned)n, (unsigned)SCRL_STATUS_JSON_MAX);
 
     // Every block name must be at most as long as the one used above.

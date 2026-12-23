@@ -31,6 +31,10 @@ static std::atomic<uint32_t> s_tx_queued, s_tx_ok, s_tx_failed, s_tx_refused;
 static std::atomic<uint32_t> s_bus_errors, s_bus_off_count;
 static std::atomic<bool> s_bus_off_pending;  // a bus-off that the CAN task did not handle yet
 static std::atomic<bool> s_hw_bus_off;       // the running controller is in bus-off
+static std::atomic<bool> s_torque_bus;       // a 0x370 arrived: only 0x370 may go out
+static bool s_started_marked;                // the running controller started on a marked bus
+static std::atomic<bool> s_echo_pending;     // an echo is in the controller
+static std::atomic<uint32_t> s_echo_ms;      // when it went in
 
 // ── called by the backend (also from the TWAI interrupt: keep them in IRAM) ───
 
@@ -59,6 +63,9 @@ void scrl_can_note_rx_overflow(uint32_t lost) {
 }
 
 void IRAM_ATTR scrl_can_note_tx_done(bool ok) {
+    // A controller that started on a marked bus takes only echoes, one at a
+    // time. So this is the echo.
+    s_echo_pending.store(false, std::memory_order_release);
     if (ok) {
         s_tx_ok.fetch_add(1, std::memory_order_relaxed);
     } else {
@@ -97,7 +104,11 @@ bool scrl_can_start(bool listen_only) {
         return false;
     }
     s_hw_bus_off.store(false);
+    // Frames from before this start are not from this bus session.
+    xQueueReset(s_rx_queue);
+    bool marked = s_torque_bus.load();
     if (!scrl_can_hw_start(listen_only)) return false;
+    s_started_marked = marked;
     s_listen_only = listen_only;
     s_running = true;
     return true;
@@ -107,6 +118,8 @@ void scrl_can_stop(void) {
     scrl_can_hw_stop();
     s_hw_bus_off.store(false);
     s_running = false;
+    // The stop removed every frame that was still in the controller.
+    s_echo_pending.store(false);
 }
 
 bool scrl_can_receive(CanFrame *out, uint32_t timeout_ms) {
@@ -127,12 +140,52 @@ static bool send_checked(const CanFrame &frame, bool id_ok) {
     return true;
 }
 
+void scrl_can_set_torque_bus(void) {
+    s_torque_bus.store(true);
+}
+
+bool scrl_can_torque_bus(void) {
+    return s_torque_bus.load();
+}
+
+bool scrl_can_restart_wanted(void) {
+    return s_running && s_torque_bus.load() && !s_started_marked;
+}
+
+bool scrl_can_echo_pending(void) {
+    return s_echo_pending.load();
+}
+
+bool scrl_can_echo_overdue(uint32_t now_ms) {
+    return s_echo_pending.load() && (uint32_t)(now_ms - s_echo_ms.load()) >= SCRL_CAN_ECHO_MAX_MS;
+}
+
 bool scrl_can_send(const CanFrame &frame) {
-    return send_checked(frame, frame.id == SCRL_CAN_TX_ALLOWED_ID);
+    return send_checked(frame, frame.id == SCRL_CAN_TX_ALLOWED_ID && !s_torque_bus.load());
 }
 
 bool scrl_can_send_tsl6(const CanFrame &frame) {
-    return send_checked(frame, frame.id != SCRL_CAN_TSL6_DENIED_ID);
+    return send_checked(frame, frame.id != SCRL_CAN_TSL6_DENIED_ID && !s_torque_bus.load());
+}
+
+bool scrl_can_send_torque(const CanFrame &frame) {
+#if defined(CONFIG_SCRL_CAN_TWAI)
+    // Only the TWAI backend can send a frame one time only.
+    bool ok = frame.id == SCRL_CAN_TORQUE_ID && frame.dlc == 8u && s_torque_bus.load() &&
+              s_started_marked && !s_echo_pending.load();
+#else
+    bool ok = false;
+#endif
+    if (ok) {
+        // Before the send: the transmit-done interrupt can come at once.
+        s_echo_ms.store(scrl_millis());
+        s_echo_pending.store(true);
+    }
+    if (!send_checked(frame, ok)) {
+        if (ok) s_echo_pending.store(false);
+        return false;
+    }
+    return true;
 }
 
 ScrlCanEvent scrl_can_poll_event(void) {

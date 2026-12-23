@@ -62,7 +62,7 @@ static int print_fixtures(void) {
     big.scroll.last_tx_allowed = false;
     big.scroll.timer_armed = false;
     big.op_mode = 0;
-    big.flags = 0xFFFFu;
+    big.flags = 0xFFFFFFFFu;
     big.reset_reason = 15;
     big.rx_pin = -1;
     if (scrl_status_json(big, json, sizeof(json)) == 0u) return 1;

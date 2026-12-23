@@ -45,6 +45,9 @@ ScrlSettings scrl_store_load_settings(void) {
     if (nvs_get_u16(s_nvs, "scrGap", &u16) == ESP_OK) { s.gap_ms = u16; found++; }
     if (nvs_get_u16(s_nvs, "scrInt", &u16) == ESP_OK) { s.interval_ms = u16; found++; }
     if (nvs_get_u8(s_nvs, "opMode", &u8) == ESP_OK) { s.op_mode = u8; found++; }
+    // Only 0 and 1 are valid. Any other stored value leaves Torque Ack off, and
+    // the next save writes the key again (found stays short of 8).
+    if (nvs_get_u8(s_nvs, "torque", &u8) == ESP_OK && u8 <= 1u) { s.torque = u8 == 1u; found++; }
     // Ported features: one blob, in SCRL_FEATURES order. An older, shorter blob
     // keeps the defaults of the features that it does not have.
     uint8_t feat[SCRL_F_COUNT + 32u];
@@ -59,7 +62,7 @@ ScrlSettings scrl_store_load_settings(void) {
     scrl_settings_clamp(&s);
     // NVS matches the result only when every key exists and none was out of range.
     s_saved = s;
-    s_saved_valid = found == 7 && feat_full && scrl_settings_equal(raw, s);
+    s_saved_valid = found == 8 && feat_full && scrl_settings_equal(raw, s);
     return s;
 }
 
@@ -87,6 +90,7 @@ void scrl_store_save_settings(const ScrlSettings &s) {
     put_u16("scrGap", s.gap_ms, s_saved.gap_ms);
     put_u16("scrInt", s.interval_ms, s_saved.interval_ms);
     put_u8("opMode", s.op_mode, s_saved.op_mode);
+    put_u8("torque", s.torque ? 1u : 0u, s_saved.torque ? 1u : 0u);
     if (all || memcmp(s.feat, s_saved.feat, sizeof(s.feat)) != 0) {
         esp_err_t e = nvs_set_blob(s_nvs, "feat", s.feat, sizeof(s.feat));
         if (e != ESP_OK) err = e;
@@ -160,7 +164,8 @@ void scrl_store_factory_reset(void) {
     // of the board. A new one would show only on the USB console, and in the
     // car that locks the owner out of the board.
     static const char *const keys[] = {"scrAck", "scrMode", "scrPat", "scrDly", "scrGap",
-                                       "scrInt", "opMode", "feat", "pwrOnCnt", "rstLog"};
+                                       "scrInt", "opMode", "torque", "feat", "pwrOnCnt",
+                                       "rstLog"};
     for (const char *key : keys) {
         esp_err_t err = nvs_erase_key(s_nvs, key);
         if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {

@@ -23,6 +23,9 @@
 #include "fsd_handler.h"  // CanFrame
 #include "freertos/FreeRTOS.h"
 
+/** True after a 0x370 arrived in this power cycle (scrl_can_set_torque_bus()). */
+bool scrl_can_torque_bus(void);
+
 // ── backend: implemented by the one backend in the build ─────────────────────
 
 /** Pins to a safe state, tasks and buses created. Called once from scrl_can_init(). */

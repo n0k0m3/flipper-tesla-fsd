@@ -44,6 +44,7 @@ static const char *TAG = "scrl";
 #define CAN_TASK_STACK 6144  // the TSL6 engine calls nest deeper than the Scroll Ack code
 // Longest wait for a frame: the CAN task also checks the bus and the settings.
 #define CAN_RX_WAIT_MS 20u
+#define CAN_ECHO_WAIT_MS 2u
 #define HOUSEKEEPING_PRIORITY 3
 #define HOUSEKEEPING_STACK 6144
 #define HOUSEKEEPING_PERIOD_MS 100u
@@ -250,9 +251,27 @@ static void can_task(void *) {
         uint32_t now = scrl_millis();
         bool want_listen_only = !scrl_proc_active();
 
-        if ((!running || want_listen_only != listen_only) && (int32_t)(now - start_at) >= 0) {
+        // A start time that stays in the past for 25 days would read as a time
+        // in the future (32-bit wrap) and hold the next start.
+        if (running) start_at = now;
+
+        // An echo that did not leave the controller in time: stop the
+        // controller, which removes it.
+        if (running && scrl_can_echo_overdue(now)) {
+            scrl_can_stop();
+            running = false;
+            logged_mode = -1;
+            start_at = now + SCRL_CAN_BUS_OFF_REST_MS;
+            scrl_proc_note_can_restart();
+            scrl_log("TORQ an echo did not leave the board in %u ms - controller restarts",
+                     (unsigned)SCRL_CAN_ECHO_MAX_MS);
+        }
+
+        if ((!running || want_listen_only != listen_only || scrl_can_restart_wanted()) &&
+            (int32_t)(now - start_at) >= 0) {
             running = scrl_can_start(want_listen_only);
             listen_only = want_listen_only;
+            scrl_proc_note_can_restart();
             if (running) {
                 if (logged_mode != (int8_t)listen_only) {
                     logged_mode = (int8_t)listen_only;
@@ -272,6 +291,8 @@ static void can_task(void *) {
         scrl_capture_can_tick();
         uint32_t wait_ms = scrl_tsl6_poll();
         if (wait_ms > CAN_RX_WAIT_MS) wait_ms = CAN_RX_WAIT_MS;
+        // An echo in the controller: look again soon (scrl_can_echo_overdue above).
+        if (scrl_can_echo_pending() && wait_ms > CAN_ECHO_WAIT_MS) wait_ms = CAN_ECHO_WAIT_MS;
         if (wait_ms < portTICK_PERIOD_MS) wait_ms = portTICK_PERIOD_MS;  // never spin: lower tasks must run
         CanFrame frame;
         if (scrl_can_receive(&frame, wait_ms)) {
@@ -288,6 +309,7 @@ static void can_task(void *) {
             running = false;
             logged_mode = -1;  // log the restart
             start_at = scrl_millis() + SCRL_CAN_BUS_OFF_REST_MS;
+            scrl_proc_note_can_restart();
             if (event == SCRL_CAN_EVENT_BUS_OFF_LIMIT) {
                 scrl_proc_set_inhibit(SCRL_INHIBIT_BUS_OFF, true);
                 scrl_log("CAN  bus-off limit reached - locked to Listen-Only");
@@ -363,7 +385,11 @@ extern "C" void app_main(void) {
     // BLE sends out. Write it on the label of the board.
     ESP_LOGI(TAG, "BLE passkey: %06u (board %s)", (unsigned)s_boot.passkey, CONFIG_SCRL_BOARD_ID);
 
-    xTaskCreate(can_task, "can", CAN_TASK_STACK, nullptr, CAN_TASK_PRIORITY, nullptr);
+    // One core for the CAN task: the TWAI node then has its interrupt on that
+    // core, so the task never stops a node while its interrupt handler runs on
+    // the other core (scrl_can_twai.cpp, wait_for_timer_task).
+    xTaskCreatePinnedToCore(can_task, "can", CAN_TASK_STACK, nullptr, CAN_TASK_PRIORITY, nullptr,
+                            CONFIG_FREERTOS_NUMBER_OF_CORES - 1);
     // The pairing window of power-on does not open on a restart (command,
     // update, crash): only a real power-on counts.
     scrl_ble_init(s_boot.passkey, s_boot.reset_reason == (uint8_t)ESP_RST_POWERON);

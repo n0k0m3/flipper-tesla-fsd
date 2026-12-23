@@ -15,6 +15,9 @@
  *    "pwr":N,             power-on count
  *    "up":N,              uptime, seconds
  *    "rxpin":N}           GPIO that receives CAN, -1 = controller off
+ * Torque Ack (scrl_torque.h) has no key of its own: the worst case of this
+ * text is 511 of 512 bytes. Its state is in bits 16-22 of "flags". On a bus
+ * with 0x370 the board sends nothing else, so "tx" counts its echoes.
  * Feed voltage and board current are not in it: no board build measures them.
  *
  * LIVE RECORD (little-endian):
@@ -46,7 +49,7 @@
 #define SCRL_FLAG_TX_ALLOWED    (1u << 0)   // every TX gate is open now
 #define SCRL_FLAG_TIMER_ARMED   (1u << 1)   // Timer mode: the interval runs
 #define SCRL_FLAG_ACTIVE        (1u << 2)   // effective op mode is Active
-#define SCRL_FLAG_WRONG_BUS     (1u << 3)   // 0x370 seen: this is not Vehicle CAN
+#define SCRL_FLAG_WRONG_BUS     (1u << 3)   // 0x370 seen: this is not Vehicle CAN. No tick, no car feature
 #define SCRL_FLAG_OTA_BLIND     (1u << 4)   // no 0x318: the Tesla OTA gate cannot close
 #define SCRL_FLAG_ENABLED       (1u << 5)   // Scroll Ack is on
 #define SCRL_FLAG_BUS_OFF_LOCK  (1u << 6)   // 3 bus-off events: locked to Listen-Only
@@ -59,11 +62,19 @@
 #define SCRL_FLAG_PAIRING_OPEN  (1u << 13)  // the board accepts a new bond now
 #define SCRL_FLAG_CAN_RUNNING   (1u << 14)  // the CAN controller is started
 #define SCRL_FLAG_CAPTURE       (1u << 15)  // a capture runs: Listen-Only (scrl_capture.h)
+#define SCRL_FLAG_TORQUE_BUS    (1u << 16)  // a 0x370 arrived in this power cycle: Torque Ack only
+#define SCRL_FLAG_TORQUE_PROVEN (1u << 17)  // the car's 0x370 checksum and counter fit
+#define SCRL_FLAG_TORQUE_AP     (1u << 18)  // the last 0x370 reports AP on
+// Bits 19-22: ScrlTorqueBlock of the last 0x370 (why it got no echo; 0 = echo sent).
+#define SCRL_TQBLOCK_SHIFT 19u
+#define SCRL_TQBLOCK_MASK  0xFu
+// Every defined bit. The Status JSON prints only these: 7 digits at most.
+#define SCRL_FLAGS_ALL 0x7FFFFFu
 
 struct ScrlStatus {
     ScrollAckRuntime scroll;  // snapshot of the Scroll Ack state
     uint8_t op_mode;          // the setting, not the effective mode
-    uint16_t flags;           // SCRL_FLAG_*
+    uint32_t flags;           // SCRL_FLAG_*
     uint32_t rx_all;
     uint32_t rx_3c2;
     uint32_t rx_39b;
@@ -95,7 +106,7 @@ static inline size_t scrl_status_json(const ScrlStatus &st, char *out, size_t si
                      "\"rx\":[%u,%u,%u,%u,%u,%u,%u,%u],\"tx\":[%u,%u,%u],"
                      "\"boff\":%u,\"rst\":%u,\"pwr\":%u,\"up\":%u,\"rxpin\":%d}",
                      (unsigned)st.scroll.sent_count, diag, (unsigned)st.op_mode,
-                     (unsigned)st.flags,
+                     (unsigned)(st.flags & SCRL_FLAGS_ALL),
                      (unsigned)st.rx_all, (unsigned)st.rx_3c2, (unsigned)st.rx_39b,
                      (unsigned)st.rx_370, (unsigned)st.rx_257, (unsigned)st.rx_318,
                      (unsigned)st.rx_129, (unsigned)st.rx_dropped,
