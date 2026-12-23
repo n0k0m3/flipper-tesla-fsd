@@ -1,0 +1,13 @@
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# The partition table of the BLE board firmware. Its settings partition (nvs)
+# then stays as it is: the bench car never writes to it.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../partitions.csv"
+
+# 1 ms tick: the car frames go out in 20 ms slots.
+CONFIG_FREERTOS_HZ=1000
+
+# The report goes to the native USB port of the T-2CAN.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y

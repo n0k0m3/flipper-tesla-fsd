@@ -394,6 +394,7 @@ Run `make -C test check` in the repo root. It builds and runs on the host:
 - `test_scrl_scroll_ext`: the right wheel, the alternate wheel, the alternate and random tick order, and the fixed interval.
 - `test_scrl_status`: the status JSON, the Live record and the event log ring.
 - `test_scrl_spi`: MCP2515 and MCP2518FD packing and bit timing, the filter list, and the board check of an update.
+- `test_bench_car`: the [bench car](bench-car/README.md), a T-2CAN that plays a car for a bench test of Torque Ack.
 
 `test/scrl_vectors` is a host tool, not a test. It prints what the firmware packers make and what the firmware readers accept. The control app repo uses it (see "Control app"). Build it with `make -C test scrl_vectors`.
 
