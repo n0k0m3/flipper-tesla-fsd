@@ -5,12 +5,14 @@ Firmware for a small board that runs Scroll Ack with BLE control and no Wi-Fi.
 | Item | Value |
 |---|---|
 | Hardware | Every hypery ESP32 board, plus the M5Stack NanoH2 + Unit Mini CAN. See [Boards](#boards) |
-| Bus | One bus only: Vehicle CAN, 500 kbit/s. On a T-2CAN the other channel stays off the bus |
+| Bus | One bus only, 500 kbit/s. Vehicle CAN for Scroll Ack and the car features. Party CAN for [Torque Ack](#torque-ack) only (0.9.0). On a T-2CAN the other channel stays off the bus |
 | Control | BLE only. No Wi-Fi |
 | Framework | ESP-IDF v5.5 (built with v5.5.6) |
 | Status | **All builds compile. 0.6.1 on the NanoH2 (`nanoh2-minican`, TX GPIO2, RX GPIO1) and on the T-2CAN (`lilygo-t2can`, Vehicle CAN on can0): the owner tested every feature on both boards on 2026-11-22, and all worked. That covers Scroll Ack, the TSL6 car features engine (0.5.0), the TSL6 app protocol and BLE remotes (0.6.0), and the BLE update. The NanoH2 (0.3.2) also passed every check of [Validation](#validation) on 2026-11-20, in the car. Other boards: not tested on hardware.** |
 
 The Scroll Ack code sends one frame ID only: `0x3C2`, the tick. Since firmware 0.5.0 the board also runs the TSL6 car features ([TSL6 car features engine](#tsl6-car-features-engine)). They send only the frames of the features that the owner turns on in the app, and never `0x370`. With the factory settings every car feature is off.
+
+Since firmware 0.9.0 the board has one more sender: on a bus that carries `0x370` (Party CAN) it sends only `0x370` frames, and only when the owner turns Torque Ack on ([Torque Ack](#torque-ack)). On that bus it sends no tick and no car feature frame.
 The Scroll Ack logic is not copied. This app includes `esp32/.firmware/scroll_ack.h` and compiles `esp32/.firmware/fsd_handler.cpp` from their own place.
 
 ## Boards
@@ -140,6 +142,51 @@ Since firmware 0.3.0 the board has some settings of the TSL6 module. Each one is
 A value above the maximum of a key is refused, not clamped. The values go in one NVS blob (`feat`), in the order of `SCRL_FEATURES` in `main/scrl_settings.h`. Add new keys only at the end.
 The board uses the shared `scroll_ack.h` of the T-2CAN as it is. `main/scrl_scroll_ext.h` changes the pattern before each step, moves a tick to the right wheel, and sets a fixed Timer interval.
 
+## Torque Ack
+
+**Warning:** a `0x370` echo from the T-2CAN (hypery nag killer) faulted the owner's car on 2026-11-11: traction control and VDC went off until the car slept. The cause is not known. Torque Ack is off by default. It is not tested on a board and not tested on a car.
+
+Torque Ack answers a hands-on prompt with changed copies of `0x370` (EPAS3P_sysStatus). It is for a board on a bus that carries `0x370`, for example Party CAN (X179 pins 2/3). Code: `main/scrl_torque.h`, test: `test/test_scrl_torque.cpp`.
+
+The first `0x370` frame changes the board for the rest of the power cycle:
+
+| Function | On a bus with `0x370` |
+|---|---|
+| Scroll Ack ticks (`0x3C2`) | Off |
+| TSL6 car features engine | Receives, sends nothing |
+| Torque Ack | Available. The switch is the settings key `torque` (0 or 1) |
+| Capture, update, pairing | As before |
+
+The board cannot tell Party CAN from Chassis CAN: both carry `0x370`. Connect it to Party CAN only. hypery reports that the echo on the Chassis copy makes AP disengage on car software 2026.14 and later.
+
+The board sends an echo only when all of these are true:
+
+1. The Torque Ack switch is on, and the board is Active with every TX gate open: no Autopark pause, no Tesla update, and a complete bus watch (see [TX gates](#tx-gates)).
+2. The last 25 car frames in a row had the checksum (`(0x70 + 0x03 + bytes 0..6) & 0xFF` in byte 7) and the counter step (+1 in byte 6 bits 3:0) that the code expects. One bad frame starts the count again, also a `0x370` with DLC 0 to 7. A car with another checksum gets no frame. A start or stop of the CAN controller (mode change, bus-off), a change of the mode, and a lost received frame (queue full) also start the count again.
+3. The car frame has a receive time and is at most 10 ms old when the board hands the echo to the controller.
+4. EPAS reports AP on (byte 6 bits 7:5 = 2).
+5. A `0x39B` frame not older than 1 s shows AP state 6 and a prompt (hands-on state 3 to 5). The frame must have a receive time after the last start of the controller and after the moment when the board saw its last lost frame. No `0x39B` on this bus means no echo. An AP abort (AP state 8 or 9) means no echo.
+6. The torque of the car frame is inside 1961..2139 raw (about +/- 0.9 Nm): the driver does not hold the wheel.
+7. No echo is still in the controller. While one is, the count of good car frames stays at 0.
+8. The CAN controller is the on-chip one (TWAI: NanoH2, T-2CAN `can0`, the ESP32 and S3 TWAI boards). An MCP2515 or MCP2518FD build never sends an echo: its send function refuses each one, and the block reason is `tx_denied` when every other gate is open.
+
+Then it hands one copy of each car frame to the controller for at most 1.5 s. After each burst, whatever ended it, the board hands over nothing for 1.5 s. Only time ends this rest.
+
+An echo that goes out late is worse than no echo: the car then already sent a frame with the same counter. So on a bus with `0x370` the board starts the controller again with retransmission off. Each echo gets one attempt: after an error or a lost arbitration it is dropped. This is the limit that the controller itself keeps (ESP32-H2: single-shot transmission, from the ESP-IDF 5.5.6 driver sources; not measured).
+
+A backstop for a bus that stays busy: the CAN task looks at every received frame, and every 2 ms while an echo is in the controller. When an echo is there for 10 ms, the task stops the controller, which removes the frame, and starts it again after 250 ms. The log then has the line `TORQ an echo did not leave the board`. This is not a hard limit: the task itself can be late (a flash write, a lock). And if the frame is on the wire at that moment, the stop cuts it, and the other nodes see a bus error for it.
+
+Limits of the checks:
+- A `0x370` with a DLC above 8 never reaches the check: the CAN backend drops it.
+- With the TWAI controller the board sees a lost frame only when its own receive queue is full. A frame that the controller lost in its hardware buffer does not show. (The MCP2515 and MCP2518FD backends report that overflow, but they send no echo.)
+- The bus rule needs the first `0x370` to arrive and to be received in the bus watch (200 ms). A bus where `0x370` starts later, or a first `0x370` that the board loses, is taken for Vehicle CAN until a `0x370` is processed.
+- The status flag `TX_ALLOWED` (bit 0) holds the op mode, the Autopark and Tesla update pauses and the abort guard, as before. It does not include the bus watch or the Torque Ack gates. The block reason in bits 19-22 has them.
+- No host test covers `scrl_proc.cpp`, the CAN task and the driver calls. The host tests cover the rules in `scrl_torque.h` and `scrl_bus_watch.h`. The copy changes the torque (one value for each burst, in turn +1.5, +1.8, -1.5, -1.8 Nm, the TSL6 table), the counter (+1) and the checksum. The hands-on level bits stay as the car sent them: the T-2CAN build that faulted the car set them to 1.
+
+Status: flag bits 16 (bus with `0x370`), 17 (check passed), 18 (AP on per EPAS) and 19-22 (the reason of the last frame without an echo, `ScrlTorqueBlock`). `tx` counts every frame of the board since power-on: sent, failed and refused. An echo that lost its one attempt counts as failed. An echo that a controller stop removed is in none of the three. The app shows all of this on the Board page.
+
+Torque Ack does not answer the cabin camera.
+
 ## TSL6 car features engine
 
 Since firmware 0.5.0 the board runs the code of the TSL6 module (runtime V1.0.00): the C rewrite in the repo `tsl6-firmware`, imported into `components/tsl6/` by `tools/tsl6-import.py`. Since 0.6.0 that includes the TSL6 BLE side: the app protocol, the BLE remote buttons and the light records. `components/tsl6/IMPORT.md` lists the source commit and every patch.
@@ -194,7 +241,8 @@ The board sends a tick only when all of these are true. They are the gates of th
 | No Autopark pause, no Tesla OTA | `fsd_can_transmit()`; reads `0x39B`, `0x257`, `0x318` |
 | `ap_ok` | AP-First, Soft Engage, Abort Guard. All three are off and allow TX. The board has no setting for them yet |
 | HW4 | Fixed at build time. A valid `0x39B` must also be seen |
-| Vehicle CAN | No `0x370` in the last 2 s |
+| Vehicle CAN | No `0x370` since power-on. Before 0.9.0: no `0x370` in the last 2 s. After the first `0x370` the send function itself refuses every tick and every car feature frame |
+| Bus watch (0.9.0) | The board received frames for 200 ms with no gap above 300 ms (`main/scrl_bus_watch.h`). On Party CAN a `0x370` comes about every 40 ms, so the first one arrives in the watch. A start of the controller starts the watch again. The tick needs one complete watch since the controller start: a prompt that begins in those 200 ms gets its tick after them, with the full delay. The car feature frames and the Torque Ack echoes need more: a gap above 300 ms (car asleep, wires moved) or a lost received frame starts their watch again, and they do not go out while the last frame is older than 300 ms |
 | Native frame fresh | The source `0x3C2` frame is at most 25 ms old. TWAI: the receive interrupt stamps the frame. MCP2515 and MCP2518FD: the stamp is the last poll (1 ms) that found the controller empty, so it is early, never late |
 | DAS sample fresh | The last `0x39B` is at most 1 s old, AP state 6 |
 | No manual hold | No driver input in the last 5 s. A driver input is a wheel turn, press or tilt (`0x3C2` page 1 not idle) or the left stalk button, while it is down and at its release (`0x249` `data[1]` bits 7:6, the wiper menu). It holds only the first tick of a pair. The status block reason is `native_idle`. MCP2515 boards do not receive `0x249` |
@@ -389,7 +437,7 @@ The board replaces the T-2CAN on the same Vehicle CAN wires. USB power from the 
 | `frames-arrive` | all | Keep the car awake | Frames arrive |
 | `nanoh2-rx-pin` | nanoh2-minican | Read the receive pin in the status | The status names GPIO1 or GPIO2 |
 | `nanoh2-pins-agree` | nanoh2-minican | Compare the receive pin with the continuity result | The receive pin is the GPIO that goes to RXD, and frames arrive on it |
-| `vehicle-bus` | all | Keep the car awake for some minutes | Many frames arrive and no `0x370` arrives. A `0x370` means a wrong bus: unplug the board |
+| `vehicle-bus` | all | Keep the car awake for some minutes | Many frames arrive and no `0x370` arrives. A `0x370` means that the board is not on Vehicle CAN: it sends no tick there ([Torque Ack](#torque-ack)) |
 | `see-3c2` | all | Use a steering wheel scroll wheel | `0x3C2` frames arrive |
 | `see-39b` | all | Drive with FSD on | A valid `0x39B` arrives (HW4 seen) |
 | `see-257` | all | Drive | `0x257` arrives. This confirms that the Autopark pause can read the speed on Vehicle CAN |
