@@ -2,7 +2,7 @@
  * replay.c — host test of the TSL6 engine: replay a car capture (candump
  * text, "(t) can0 ID#DATA") into the engine and count the frames it sends.
  *
- *   replay CAPTURE                 every settings bit, one at a time
+ *   replay CAPTURE                 every settings bit, one at a time (JOBS processes)
  *   replay CAPTURE HEX56           one settings block (28 bytes as hex)
  *   replay CAPTURE ble             a phone link: the TSL6 commands and their replies
  *   replay CAPTURE remote          a phone pairs a BLE remote (fake central role), then a key
@@ -12,6 +12,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "tsl6_engine.h"
 
@@ -284,6 +287,48 @@ static void print_ids(void)
     printf("\n");
 }
 
+/* The sweep: one replay for each settings bit, split over JOBS processes.
+   tsl6_init() starts each replay from the same state, so the split does not
+   change a result. */
+#define SWEEP_BITS (TSL6_CFG_LEN * 8u)
+typedef struct { uint32_t sent; uint32_t ids[0x800]; } sweep_t;
+static sweep_t *s_sweep;  /* shared with the child processes */
+
+static int sweep(const uint8_t base[TSL6_CFG_LEN])
+{
+    const char *env = getenv("JOBS");
+    int jobs = env ? atoi(env) : 1, ok = 1;
+    if (jobs < 1)
+        jobs = 1;
+    s_sweep = mmap(NULL, SWEEP_BITS * sizeof(*s_sweep), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (s_sweep == MAP_FAILED)
+        return 0;
+    fflush(stdout);
+    for (int j = 0; j < jobs; j++) {
+        pid_t pid = fork();
+        if (pid < 0) {
+            ok = 0;
+            break;
+        }
+        if (pid > 0)
+            continue;
+        for (unsigned k = (unsigned)j; k < SWEEP_BITS; k += (unsigned)jobs) {
+            if (k == 4 * 8 + 3)
+                continue;
+            uint8_t cfg[TSL6_CFG_LEN];
+            memcpy(cfg, base, sizeof(cfg));
+            cfg[k / 8] ^= (uint8_t)(1u << (k % 8));
+            s_sweep[k].sent = run(cfg);
+            memcpy(s_sweep[k].ids, tx_ids, sizeof(tx_ids));
+        }
+        _exit(0);
+    }
+    for (int st; wait(&st) > 0;)
+        if (!WIFEXITED(st) || WEXITSTATUS(st) != 0)
+            ok = 0;
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     uint8_t base[TSL6_CFG_LEN], cfg[TSL6_CFG_LEN];
@@ -400,19 +445,18 @@ int main(int argc, char **argv)
 
     /* Every settings bit, one at a time (master switch off: byte 4 bit 3 = 0). */
     s_quiet = 1;
-    for (unsigned byte = 0; byte < TSL6_CFG_LEN; byte++) {
-        for (unsigned bit = 0; bit < 8; bit++) {
-            if (byte == 4 && bit == 3)
-                continue;
-            memcpy(cfg, base, sizeof(cfg));
-            cfg[byte] ^= (uint8_t)(1u << bit);
-            n = run(cfg);
-            if (n) {
-                printf("byte %2u bit %u (A3 byte %2u) -> %02X: sent %u", byte, bit,
-                       byte < 12 ? 24 + byte : 59 + byte - 12, cfg[byte], n);
-                print_ids();
-            }
-        }
+    if (!sweep(base)) {
+        printf("FAIL: a sweep process stopped with an error\n");
+        return 1;
+    }
+    for (unsigned k = 0; k < SWEEP_BITS; k++) {
+        unsigned byte = k / 8, bit = k % 8;
+        if (!s_sweep[k].sent)
+            continue;
+        printf("byte %2u bit %u (A3 byte %2u) -> %02X: sent %u", byte, bit,
+               byte < 12 ? 24 + byte : 59 + byte - 12, base[byte] ^ (1u << bit), s_sweep[k].sent);
+        memcpy(tx_ids, s_sweep[k].ids, sizeof(tx_ids));
+        print_ids();
     }
     printf("PASS\n");
     return 0;
