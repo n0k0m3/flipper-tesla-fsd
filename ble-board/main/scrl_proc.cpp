@@ -55,8 +55,10 @@ static uint32_t s_first_rx_ms;  // 0 = no frame yet
 // complete watch since the controller start (scrl_bus_watch_once).
 static ScrlBusWatch s_bus_watch;
 // A source frame older than this gets no echo. The TWAI interrupt stamps a
-// frame, and the CAN task takes it in about 1 ms.
-#define TORQUE_SOURCE_MAX_AGE_MS 10u
+// frame, and the CAN task takes it in about 1 ms. The car sends 0x370 every
+// 10 ms (4 ms at the shortest), and the echo has the counter of the next car
+// frame: it must go out before that frame.
+#define TORQUE_SOURCE_MAX_AGE_MS 3u
 // A valid 0x39B arrived since the last controller start and since the last
 // lost frame. An older DAS state must not open the Torque Ack gate: the frame
 // that ended it (an abort) can be among the lost ones. A 0x39B that was in

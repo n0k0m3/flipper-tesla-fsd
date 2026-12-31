@@ -24,12 +24,19 @@ static int g_fail = 0;
         }                                                                       \
     } while (0)
 
+// The car sends 0x370 at 100 Hz (measured on the car, 2026-12-31).
+static const uint32_t CAR_MS = 10;
+static const int BURST_FRAMES = SCRL_TORQUE_BURST_MS / CAR_MS;
+static const int REST_FRAMES = SCRL_TORQUE_REST_MS / CAR_MS;
+static const int GIVE_UP_FRAMES = 2 * REST_FRAMES;  // the echoes do not come back
+
 // A car frame: AP on (byte 6 bits 7:5 = 2), torque 0 Nm (raw 2050), hands-on level 0.
 struct Car {
     uint8_t counter = 0;
     uint8_t ap_bits = 0x40;
     uint16_t torque = 2050;
     uint32_t now = 1000;
+    uint32_t period = CAR_MS;
 
     void next(uint8_t d[8]) {
         d[0] = 0x12;
@@ -41,7 +48,7 @@ struct Car {
         d[6] = (uint8_t)(ap_bits | counter);
         d[7] = tesla_additive_checksum(0x370, d, 7);
         counter = (uint8_t)((counter + 1) & 15);
-        now += 40;  // 25 Hz
+        now += period;
     }
 };
 
@@ -94,8 +101,9 @@ static void test_proof(void) {
     CHECK(t.last_block == ScrlTorqueBlock::BadFrame && t.bad_frames == 1 && !scrl_torque_proven(&t),
           "bad checksum: block %u bad %u", (unsigned)t.last_block, (unsigned)t.bad_frames);
     CHECK(feed(&t, &car, in, SCRL_TORQUE_PROOF_FRAMES - 1) == 0, "the proof starts again");
-    // The bad frame ended a burst, so its rest (1500 ms) runs past the new proof (1000 ms).
-    CHECK(feed(&t, &car, in, 12) == 0 && scrl_torque_proven(&t) && t.last_block == ScrlTorqueBlock::Rest,
+    // The bad frame ended a burst, so its rest (1500 ms) runs past the new proof (250 ms).
+    CHECK(feed(&t, &car, in, REST_FRAMES - (int)SCRL_TORQUE_PROOF_FRAMES) == 0 && scrl_torque_proven(&t) &&
+              t.last_block == ScrlTorqueBlock::Rest,
           "the proof completes again in the rest");
     CHECK(feed(&t, &car, in, 5) > 0, "and the echoes come back after the rest");
 
@@ -197,39 +205,50 @@ static void test_frame(void) {
 
 static void test_bursts(void) {
     printf("bursts\n");
-    ScrlTorque t = {};
-    Car car;
     ScrlTorqueInput in = open_input();
-    feed(&t, &car, in, SCRL_TORQUE_PROOF_FRAMES - 1);
-    // 40 ms a frame: a burst of 1500 ms holds 38 echoes (0..1480 ms).
+    // 10 ms a frame: a burst of 1000 ms holds 100 echoes (0..990 ms), and a rest of 1500 ms holds 150 frames.
+    // The car frames have jitter (4 ms to 16 ms on the car). 7 ms a frame divides neither time: the burst ends
+    // at the first frame at or after 1000 ms (143 echoes, 0..994 ms), and the rest at the first frame at or
+    // after 1500 ms (215 frames).
+    static const struct {
+        uint32_t period;
+        int echoes, rest;
+    } rates[] = {{CAR_MS, 100, 150}, {7, 143, 215}};
     static const unsigned want_raw[5] = {2200, 2230, 1900, 1870, 2200};
-    for (int burst = 0; burst < 5; burst++) {
-        int echoes = 0, rest = 0;
-        unsigned raw = 0;
-        for (;;) {
-            uint8_t d[8], out[8];
-            car.next(d);
-            if (scrl_torque_step(&t, in, d, 8, car.now, out)) {
-                scrl_torque_complete(&t, true, car.now);
-                if (rest > 0) {  // first echo of the next burst: undo and stop
-                    t.sent_count--;
-                    t.bursting = false;
-                    car.counter = (uint8_t)((car.counter + 15) & 15);
-                    car.now -= 40;
-                    t.last_counter = (uint8_t)((t.last_counter + 15) & 15);
-                    break;
+    for (const auto &rate : rates) {
+        ScrlTorque t = {};
+        Car car;
+        car.period = rate.period;
+        feed(&t, &car, in, SCRL_TORQUE_PROOF_FRAMES - 1);
+        for (int burst = 0; burst < 5; burst++) {
+            int echoes = 0, rest = 0;
+            unsigned raw = 0;
+            for (;;) {
+                uint8_t d[8], out[8];
+                car.next(d);
+                if (scrl_torque_step(&t, in, d, 8, car.now, out)) {
+                    scrl_torque_complete(&t, true, car.now);
+                    if (rest > 0) {  // first echo of the next burst: undo and stop
+                        t.sent_count--;
+                        t.bursting = false;
+                        car.counter = (uint8_t)((car.counter + 15) & 15);
+                        car.now -= car.period;
+                        t.last_counter = (uint8_t)((t.last_counter + 15) & 15);
+                        break;
+                    }
+                    echoes++;
+                    raw = ((out[2] & 0x0Fu) << 8) | out[3];
+                } else {
+                    CHECK(t.last_block == ScrlTorqueBlock::Rest, "burst %d: block %u", burst, (unsigned)t.last_block);
+                    rest++;
                 }
-                echoes++;
-                raw = ((out[2] & 0x0Fu) << 8) | out[3];
-            } else {
-                CHECK(t.last_block == ScrlTorqueBlock::Rest, "burst %d: block %u", burst, (unsigned)t.last_block);
-                rest++;
+                if (rest > GIVE_UP_FRAMES) break;
             }
-            if (rest > 100) break;
+            CHECK(echoes == rate.echoes, "%u ms, burst %d: %d echoes", (unsigned)rate.period, burst, echoes);
+            CHECK(rest == rate.rest, "%u ms, burst %d: %d frames of rest (1500 ms)", (unsigned)rate.period, burst,
+                  rest);
+            CHECK(raw == want_raw[burst], "%u ms, burst %d: raw %u", (unsigned)rate.period, burst, raw);
         }
-        CHECK(echoes == 38, "burst %d: %d echoes", burst, echoes);
-        CHECK(rest == 38, "burst %d: %d frames of rest (1500 ms)", burst, rest);
-        CHECK(raw == want_raw[burst], "burst %d: raw %u", burst, raw);
     }
 
     // The prompt ends in a burst: stop at once, and the rest starts. A prompt
@@ -240,8 +259,8 @@ static void test_bursts(void) {
     ScrlTorqueInput quiet = in;
     quiet.das_hands_on = 1;
     CHECK(feed(&p, &car2, quiet, 3) == 0 && !p.bursting && p.resting, "prompt gone: no echo, the rest runs");
-    // 3 frames of the rest are over (the first one started it at 0 ms): 34 more frames stay silent.
-    CHECK(feed(&p, &car2, in, 35) == 0 && p.last_block == ScrlTorqueBlock::Rest,
+    // 3 frames of the rest are over (the first one started it at 0 ms): 147 more frames stay silent.
+    CHECK(feed(&p, &car2, in, REST_FRAMES - 3) == 0 && p.last_block == ScrlTorqueBlock::Rest,
           "prompt back in the rest: no echo, block %u", (unsigned)p.last_block);
     uint8_t out[8];
     CHECK(feed(&p, &car2, in, 1, out) == 1, "first frame after 1500 ms of rest: echo");
@@ -261,8 +280,8 @@ static void test_bursts(void) {
     for (const auto &b : breaks) {
         ScrlTorque s = {};
         Car c;
-        feed(&s, &c, in, SCRL_TORQUE_PROOF_FRAMES + 37);  // one full burst: 38 echoes
-        CHECK(s.sent_count == 38, "%s: full burst, %u echoes", b.name, (unsigned)s.sent_count);
+        feed(&s, &c, in, SCRL_TORQUE_PROOF_FRAMES - 1 + BURST_FRAMES);  // one full burst
+        CHECK(s.sent_count == (uint32_t)BURST_FRAMES, "%s: full burst, %u echoes", b.name, (unsigned)s.sent_count);
         CHECK(feed(&s, &c, in, 1) == 0 && s.resting, "%s: the rest starts", b.name);
         uint32_t rest_start = c.now;
         ScrlTorqueInput other = in;
@@ -271,16 +290,16 @@ static void test_bursts(void) {
         CHECK(feed(&s, &c, other, 2) == 0, "%s: no echo", b.name);
         c.torque = torque;
         int silent = 0;
-        while (feed(&s, &c, in, 1) == 0 && silent < 100) silent++;
-        CHECK(silent < 100, "%s: the echoes come back", b.name);
+        while (feed(&s, &c, in, 1) == 0 && silent < GIVE_UP_FRAMES) silent++;
+        CHECK(silent < GIVE_UP_FRAMES, "%s: the echoes come back", b.name);
         CHECK((uint32_t)(c.now - rest_start) >= SCRL_TORQUE_REST_MS &&
-                  (uint32_t)(c.now - rest_start) < SCRL_TORQUE_REST_MS + 80u,
+                  (uint32_t)(c.now - rest_start) < SCRL_TORQUE_REST_MS + 2u * CAR_MS,
               "%s: echo %u ms after the rest start", b.name, (unsigned)(c.now - rest_start));
     }
     {
         ScrlTorque s = {};
         Car c;
-        feed(&s, &c, in, SCRL_TORQUE_PROOF_FRAMES + 37);
+        feed(&s, &c, in, SCRL_TORQUE_PROOF_FRAMES - 1 + BURST_FRAMES);
         CHECK(feed(&s, &c, in, 1) == 0 && s.resting, "bad frame: the rest starts");
         uint32_t rest_start = c.now;
         uint8_t d[8], o[8];
@@ -288,8 +307,8 @@ static void test_bursts(void) {
         d[7] ^= 1u;
         CHECK(!scrl_torque_step(&s, in, d, 8, c.now, o), "bad frame in the rest");
         int silent = 0;
-        while (feed(&s, &c, in, 1) == 0 && silent < 100) silent++;
-        CHECK(silent < 100, "bad frame: the echoes come back");
+        while (feed(&s, &c, in, 1) == 0 && silent < GIVE_UP_FRAMES) silent++;
+        CHECK(silent < GIVE_UP_FRAMES, "bad frame: the echoes come back");
         CHECK((uint32_t)(c.now - rest_start) >= SCRL_TORQUE_REST_MS && silent >= (int)SCRL_TORQUE_PROOF_FRAMES - 1,
               "bad frame: echo %u ms after the rest start, after a new proof (%d silent frames)",
               (unsigned)(c.now - rest_start), silent);
@@ -342,8 +361,8 @@ static void test_bursts(void) {
     CHECK(m.epas_bus && !scrl_torque_proven(&m) && !m.bursting && m.resting, "restart keeps only the bus mark");
     CHECK(feed(&m, &car5, in, SCRL_TORQUE_PROOF_FRAMES - 1) == 0, "restart: no echo before a new proof");
     int after = 0;
-    while (feed(&m, &car5, in, 1) == 0 && after < 100) after++;
-    CHECK(after < 100, "restart: echoes come back after the proof and the rest");
+    while (feed(&m, &car5, in, 1) == 0 && after < GIVE_UP_FRAMES) after++;
+    CHECK(after < GIVE_UP_FRAMES, "restart: echoes come back after the proof and the rest");
     // The same with no burst before the restart, so no rest hides the proof.
     ScrlTorque m2 = {};
     Car car5b;
@@ -373,9 +392,9 @@ static void test_bursts(void) {
     CHECK(r.sent_count == 0 && r.resting && r.last_block == ScrlTorqueBlock::TxDenied, "refused send");
     uint32_t refused_at = car3.now;
     int waited = 0;
-    while (feed(&r, &car3, in, 1) == 0 && waited < 100) waited++;
-    CHECK(waited < 100 && (uint32_t)(car3.now - refused_at) >= SCRL_TORQUE_REST_MS &&
-              (uint32_t)(car3.now - refused_at) < SCRL_TORQUE_REST_MS + 80u,
+    while (feed(&r, &car3, in, 1) == 0 && waited < GIVE_UP_FRAMES) waited++;
+    CHECK(waited < GIVE_UP_FRAMES && (uint32_t)(car3.now - refused_at) >= SCRL_TORQUE_REST_MS &&
+              (uint32_t)(car3.now - refused_at) < SCRL_TORQUE_REST_MS + 2u * CAR_MS,
           "refused send: the next echo comes %u ms later", (unsigned)(car3.now - refused_at));
 }
 

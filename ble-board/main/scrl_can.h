@@ -27,8 +27,9 @@
 // The CAN task removes an echo that is in the controller for this long. It
 // looks at every received frame, and every 2 ms while an echo is there. This
 // is a backstop for a bus that stays busy, not a hard limit: the task itself
-// can be late. The limit that the controller keeps is "one attempt".
-#define SCRL_CAN_ECHO_MAX_MS 10u
+// can be late. The limit that the controller keeps is "one attempt". The next
+// 0x370 of the car comes after 10 ms (4 ms at the shortest).
+#define SCRL_CAN_ECHO_MAX_MS 3u
 // Bus-off events in one power cycle before the board locks itself to Listen-Only.
 #define SCRL_CAN_BUS_OFF_LIMIT 3u
 // Wait this long after a bus-off before the controller restarts.

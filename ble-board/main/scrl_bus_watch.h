@@ -4,7 +4,7 @@
  * of ESP-IDF, so the host test covers it (test/test_scrl_bus_watch.cpp).
  *
  * The bus rule of the board needs one fact: did a 0x370 arrive? On a bus that
- * has it, a 0x370 comes every 40 ms (Party CAN) or faster. So the board must
+ * has it, a 0x370 comes about every 10 ms (Party CAN). So the board must
  * receive frames for a while before the absence of 0x370 means anything.
  *
  * The watch is complete after SCRL_BUS_WATCH_MS of frames with no gap above

@@ -20,7 +20,7 @@
  *   - It sends in bursts. After each burst, whatever ended it, the board
  *     sends nothing for SCRL_TORQUE_REST_MS. Only time ends this rest.
  *   - It sends an echo only when no echo is still in the controller. The
- *     CAN layer gives each echo one attempt and removes it after 10 ms
+ *     CAN layer gives each echo one attempt and removes it after 3 ms
  *     (scrl_can.h).
  *   - It changes only the torque value, the counter and the checksum. The
  *     hands-on level bits (byte 4 bits 7:6) stay as the car sent them.
@@ -43,7 +43,7 @@
 // Car frames in a row with a good checksum and counter before the first echo.
 #define SCRL_TORQUE_PROOF_FRAMES 25u
 // One burst lasts at most this long. Then the board sends nothing for the rest.
-#define SCRL_TORQUE_BURST_MS 1500u
+#define SCRL_TORQUE_BURST_MS 1000u
 #define SCRL_TORQUE_REST_MS 1500u
 // Torque value for 0 Nm, and the driver band: outside 1961..2139 (about
 // +/- 0.9 Nm) the driver holds the wheel, and the board sends nothing.
