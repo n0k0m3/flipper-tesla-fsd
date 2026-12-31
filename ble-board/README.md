@@ -163,18 +163,20 @@ The board sends an echo only when all of these are true:
 
 1. The Torque Ack switch is on, and the board is Active with every TX gate open: no Autopark pause, no Tesla update, and a complete bus watch (see [TX gates](#tx-gates)).
 2. The last 25 car frames in a row had the checksum (`(0x70 + 0x03 + bytes 0..6) & 0xFF` in byte 7) and the counter step (+1 in byte 6 bits 3:0) that the code expects. One bad frame starts the count again, also a `0x370` with DLC 0 to 7. A car with another checksum gets no frame. A start or stop of the CAN controller (mode change, bus-off), a change of the mode, and a lost received frame (queue full) also start the count again.
-3. The car frame has a receive time and is at most 10 ms old when the board hands the echo to the controller.
+3. The car frame has a receive time and is at most 3 ms old when the board hands the echo to the controller. The board counts whole milliseconds, so the real age can be almost 4 ms. This is a test in the CAN task, not a limit on the wire: the task can be late after the test.
 4. EPAS reports AP on (byte 6 bits 7:5 = 2).
 5. A `0x39B` frame not older than 1 s shows AP state 6 and a prompt (hands-on state 3 to 5). The frame must have a receive time after the last start of the controller and after the moment when the board saw its last lost frame. No `0x39B` on this bus means no echo. An AP abort (AP state 8 or 9) means no echo.
 6. The torque of the car frame is inside 1961..2139 raw (about +/- 0.9 Nm): the driver does not hold the wheel.
 7. No echo is still in the controller. While one is, the count of good car frames stays at 0.
 8. The CAN controller is the on-chip one (TWAI: NanoH2, T-2CAN `can0`, the ESP32 and S3 TWAI boards). An MCP2515 or MCP2518FD build never sends an echo: its send function refuses each one, and the block reason is `tx_denied` when every other gate is open.
 
-Then it hands one copy of each car frame to the controller for at most 1.5 s. After each burst, whatever ended it, the board hands over nothing for 1.5 s. Only time ends this rest.
+Then it hands one copy of each car frame to the controller for at most 1.0 s. After each burst, whatever ended it, the board hands over nothing for 1.5 s. Only time ends this rest.
+
+Firmware 0.9.1 made three limits shorter: the age of the car frame and the wait in the controller from 10 ms to 3 ms, and the burst from 1.5 s to 1.0 s. A capture on the owner's car (2026-12-31) shows a `0x370` every 10 ms (4 ms at the shortest), not every 40 ms, and an echo must go out before the next car frame. The shorter limits make a late echo less likely. They do not make it impossible.
 
 An echo that goes out late is worse than no echo: the car then already sent a frame with the same counter. So on a bus with `0x370` the board starts the controller again with retransmission off. Each echo gets one attempt: after an error or a lost arbitration it is dropped. This is the limit that the controller itself keeps (ESP32-H2: single-shot transmission, from the ESP-IDF 5.5.6 driver sources; not measured).
 
-A backstop for a bus that stays busy: the CAN task looks at every received frame, and every 2 ms while an echo is in the controller. When an echo is there for 10 ms, the task stops the controller, which removes the frame, and starts it again after 250 ms. The log then has the line `TORQ an echo did not leave the board`. This is not a hard limit: the task itself can be late (a flash write, a lock). And if the frame is on the wire at that moment, the stop cuts it, and the other nodes see a bus error for it.
+A backstop for a bus that stays busy: the CAN task looks at every received frame, and every 2 ms while an echo is in the controller. When an echo is there for 3 ms, the task stops the controller, which removes the frame, and starts it again after 250 ms. The log then has the line `TORQ an echo did not leave the board`. This is not a hard limit: the task itself can be late (a flash write, a lock). And if the frame is on the wire at that moment, the stop cuts it, and the other nodes see a bus error for it.
 
 Limits of the checks:
 - A `0x370` with a DLC above 8 never reaches the check: the CAN backend drops it.
@@ -242,7 +244,7 @@ The board sends a tick only when all of these are true. They are the gates of th
 | `ap_ok` | AP-First, Soft Engage, Abort Guard. All three are off and allow TX. The board has no setting for them yet |
 | HW4 | Fixed at build time. A valid `0x39B` must also be seen |
 | Vehicle CAN | No `0x370` since power-on. Before 0.9.0: no `0x370` in the last 2 s. After the first `0x370` the send function itself refuses every tick and every car feature frame |
-| Bus watch (0.9.0) | The board received frames for 200 ms with no gap above 300 ms (`main/scrl_bus_watch.h`). On Party CAN a `0x370` comes about every 40 ms, so the first one arrives in the watch. A start of the controller starts the watch again. The tick needs one complete watch since the controller start: a prompt that begins in those 200 ms gets its tick after them, with the full delay. The car feature frames and the Torque Ack echoes need more: a gap above 300 ms (car asleep, wires moved) or a lost received frame starts their watch again, and they do not go out while the last frame is older than 300 ms |
+| Bus watch (0.9.0) | The board received frames for 200 ms with no gap above 300 ms (`main/scrl_bus_watch.h`). On Party CAN a `0x370` comes about every 10 ms, so the first one arrives in the watch. A start of the controller starts the watch again. The tick needs one complete watch since the controller start: a prompt that begins in those 200 ms gets its tick after them, with the full delay. The car feature frames and the Torque Ack echoes need more: a gap above 300 ms (car asleep, wires moved) or a lost received frame starts their watch again, and they do not go out while the last frame is older than 300 ms |
 | Native frame fresh | The source `0x3C2` frame is at most 25 ms old. TWAI: the receive interrupt stamps the frame. MCP2515 and MCP2518FD: the stamp is the last poll (1 ms) that found the controller empty, so it is early, never late |
 | DAS sample fresh | The last `0x39B` is at most 1 s old, AP state 6 |
 | No manual hold | No driver input in the last 5 s. A driver input is a wheel turn, press or tilt (`0x3C2` page 1 not idle) or the left stalk button, while it is down and at its release (`0x249` `data[1]` bits 7:6, the wiper menu). It holds only the first tick of a pair. The status block reason is `native_idle`. MCP2515 boards do not receive `0x249` |
