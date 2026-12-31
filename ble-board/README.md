@@ -144,9 +144,9 @@ The board uses the shared `scroll_ack.h` of the T-2CAN as it is. `main/scrl_scro
 
 ## Torque Ack
 
-**Warning:** a `0x370` echo from the T-2CAN (hypery nag killer) faulted the owner's car on 2026-11-11: traction control and VDC went off until the car slept. The cause is not known. Torque Ack is off by default. It is not tested on a board and not tested on a car.
+**Warning:** a `0x370` echo from the T-2CAN (hypery nag killer) faulted the owner's car on 2026-11-11: traction control and VDC went off until the car slept. The cause is not known. Torque Ack is off by default. Firmware 0.9.0 (mode 1 of today) ran on the owner's car on 2026-12-31 on a NanoH2: the prompts cleared, and the car showed no fault. This is one drive on one car. The other modes are not tested on a board and not tested on a car.
 
-Torque Ack answers a hands-on prompt with changed copies of `0x370` (EPAS3P_sysStatus). It is for a board on a bus that carries `0x370`, for example Party CAN (X179 pins 2/3). Code: `main/scrl_torque.h`, test: `test/test_scrl_torque.cpp`.
+Torque Ack answers a hands-on demand of the car with changed copies of `0x370` (EPAS3P_sysStatus). Since firmware 0.9.3 the owner picks the mode: an answer after the message shows, or before it. It is for a board on a bus that carries `0x370`, for example Party CAN (X179 pins 2/3). Code: `main/scrl_torque.h`, test: `test/test_scrl_torque.cpp`.
 
 The first `0x370` frame changes the board for the rest of the power cycle:
 
@@ -154,29 +154,58 @@ The first `0x370` frame changes the board for the rest of the power cycle:
 |---|---|
 | Scroll Ack ticks (`0x3C2`) | Off |
 | TSL6 car features engine | Receives, sends nothing |
-| Torque Ack | Available. The switch is the settings key `torque` (0 or 1) |
+| Torque Ack | Available. The settings key `torque` holds the mode: 0 off, 1 to 6 see [the modes](#the-modes-of-torque-ack) |
 | Capture, update, pairing | As before |
 
 The board cannot tell Party CAN from Chassis CAN: both carry `0x370`. Connect it to Party CAN only. hypery reports that the echo on the Chassis copy makes AP disengage on car software 2026.14 and later.
 
-The board sends an echo only when all of these are true:
+The board sends an echo only when all of these are true. The items 4, 5 and 6 are for the modes 1 to 3. In the hypery modes (4 to 6) hypery's code has its own rules in their place: see [the modes](#the-modes-of-torque-ack).
 
-1. The Torque Ack switch is on, and the board is Active with every TX gate open: no Autopark pause, no Tesla update, and a complete bus watch (see [TX gates](#tx-gates)).
+1. The Torque Ack mode is not 0, and the board is Active with every TX gate open: no Autopark pause, no Tesla update, and a complete bus watch (see [TX gates](#tx-gates)).
 2. The last 25 car frames in a row had the checksum (`(0x70 + 0x03 + bytes 0..6) & 0xFF` in byte 7) and the counter step (+1 in byte 6 bits 3:0) that the code expects. One bad frame starts the count again, also a `0x370` with DLC 0 to 7. A car with another checksum gets no frame. A start or stop of the CAN controller (mode change, bus-off), a change of the mode, and a lost received frame (queue full) also start the count again.
-3. The car frame has a receive time and is at most 3 ms old when the board hands the echo to the controller. The board counts whole milliseconds, so the real age can be almost 4 ms. This is a test in the CAN task, not a limit on the wire: the task can be late after the test.
+3. The car frame has a receive time and is at most as old as the mode allows (3 ms in the modes 2 and 3, 10 ms in the other modes) when the board hands the echo to the controller. The board counts whole milliseconds, so the real age can be 1 ms more. This is a test in the CAN task, not a limit on the wire: the task can be late after the test.
 4. EPAS reports AP on (byte 6 bits 7:5 = 2).
-5. A `0x39B` frame not older than 1 s shows AP state 6 and a prompt (hands-on state 3 to 5). The frame must have a receive time after the last start of the controller and after the moment when the board saw its last lost frame. No `0x39B` on this bus means no echo. An AP abort (AP state 8 or 9) means no echo.
+5. A `0x39B` frame not older than 1 s shows AP state 6, and the mode has something to answer (see [the modes](#the-modes-of-torque-ack)). The frame must have a receive time after the last start of the controller and after the moment when the board saw its last lost frame. No `0x39B` on this bus means no echo. An AP abort (AP state 8 or 9) means no echo.
 6. The torque of the car frame is inside 1961..2139 raw (about +/- 0.9 Nm): the driver does not hold the wheel.
 7. No echo is still in the controller. While one is, the count of good car frames stays at 0.
 8. The CAN controller is the on-chip one (TWAI: NanoH2, T-2CAN `can0`, the ESP32 and S3 TWAI boards). An MCP2515 or MCP2518FD build never sends an echo: its send function refuses each one, and the block reason is `tx_denied` when every other gate is open.
 
-Then it hands one copy of each car frame to the controller for at most 1.0 s. After each burst, whatever ended it, the board hands over nothing for 1.5 s. Only time ends this rest.
+Then, in the modes 1 to 3, it hands one copy of each car frame to the controller for one burst (1.5 s in mode 1, 1.0 s in modes 2 and 3). After each burst, whatever ended it, the board hands over nothing for 1.5 s. Only time ends this rest. The modes 4 to 6 have no bursts and no rest of the board.
 
-Firmware 0.9.1 made three limits shorter: the age of the car frame and the wait in the controller from 10 ms to 3 ms, and the burst from 1.5 s to 1.0 s. A capture on the owner's car (2026-12-31) shows a `0x370` every 10 ms (4 ms at the shortest), not every 40 ms, and an echo must go out before the next car frame. The shorter limits make a late echo less likely. They do not make it impossible.
+Firmware 0.9.1 made three limits shorter: the age of the car frame and the wait in the controller from 10 ms to 3 ms, and the burst from 1.5 s to 1.0 s. Since firmware 0.9.3 these short times are in the modes 2 to 4, and mode 1 has the times of 0.9.0 again. A capture on the owner's car (2026-12-31) shows a `0x370` every 10 ms (4 ms at the shortest), not every 40 ms, and an echo must go out before the next car frame. The shorter limits make a late echo less likely. They do not make it impossible.
+
+### The modes of Torque Ack
+
+Since firmware 0.9.3 the owner picks one mode. The settings key `torque` holds it. `true` and `false` mean 1 and 0, so an app that knows only the switch of 0.9.0 to 0.9.2 still works. The board tells the app the highest mode in its info text (`tmodes`).
+
+| `torque` | Mode | The board answers | Pace | Age of the car frame, wait of an echo | The echo |
+|---|---|---|---|---|---|
+| 0 | Off | Nothing | | | |
+| 1 | Prompt, times of firmware 0.9.0 | Hands-on state 3 to 5: the message shows | Bursts of at most 1.5 s, rest 1.5 s | 10 ms, 10 ms | One torque value for each burst, in turn +1.5, +1.8, −1.5, −1.8 Nm |
+| 2 | Prompt, short times | As mode 1 | Bursts of at most 1.0 s, rest 1.5 s | 3 ms, 3 ms | As mode 1 |
+| 3 | Early | Also hands-on state 2, after 2 s, at most 2 bursts for one stay in state 2 | As mode 2 | 3 ms, 3 ms | As mode 1 |
+| 4 | hypery EPAS-faithful | What hypery's EPAS-faithful model asks for (`fsd_handle_nag_killer` in the shared code, the same text as hypery main 9164e6b): hands-on state 2 after 2 s, states 3 to 5 after 1 s, and 500 ms after each entry into state 1. Its own rules: DAS AP state 2 or higher, driver torque below 2.5 Nm, no AP abort | Each car frame while the model asks. No bursts, no rest | 10 ms, 10 ms | The torque of the model: a random walk of 0.5 to 1.8 Nm in state 2, a ramp to 1.8 Nm in states 3 to 5, against the steering angle (`0x129`) |
+| 5 | hypery standard | What hypery's standard nag killer asks for (the same function without its EPAS-faithful option): each car frame while the hands-on state is not 0 and not 8, so also in state 1 and also with AP off. Its own rules: driver torque below 2.5 Nm, no AP abort, hands-on level of the car frame not 1 | Each car frame. No bursts, no rest | 10 ms, 10 ms | The torque of the model: a random walk of 1.0 to 1.8 Nm with a pulse every 5 to 9 s. The hands-on level bits (byte 4 bits 7:6) are set to 1 |
+| 6 | hypery standard, bursts | As mode 5, with hypery's burst option: 1 s on and 1.5 s off, by the clock | Each car frame in the 1 s that is on | 10 ms, 10 ms | As mode 5 |
+
+The table is `SCRL_TORQUE_MODE_DEFS` in `main/scrl_torque.h`. Mode 1 is the behavior of firmware 0.9.0. The owner drove with 0.9.0 on 2026-12-31: the prompts cleared, and the car showed no fault. No other mode ran on a car. The 3 ms of the other modes come from the capture of the same day: the car sends `0x370` every 10 ms (4 ms at the shortest), and an echo must go out before the next car frame. With 3 ms a late board ends a burst sooner. How often the NanoH2 is that late is not measured.
+
+The hypery modes run hypery's code as hypery wrote it (the owner's decision, 2026-12-31). The board adds no AP gate, no DAS gate and no driver band to them: the items 4, 5 and 6 of the list above are not in front of a model. What stays from the board in every mode: Active and the TX gates (item 1), the check of 25 car frames (item 2), the age of the car frame (item 3), one echo in the controller at a time with one attempt (items 7 and 8), and a check of each frame of the model. That frame must be the car frame with a torque value inside ±1.8 Nm, the counter + 1 and the checksum. The hands-on level bits (byte 4 bits 7:6) must be as the car sent them, or 1 in the modes 5 and 6. The board refuses and counts every other frame. A host test runs hypery's real code in each of its modes: the board refused none of its frames (`test/test_scrl_torque_model.cpp`).
+
+A hypery build with the standard nag killer, on a T-2CAN, ran when this car had its fault of 2026-11-11. That happened one time, and the cause is not known. Two things of that build are not here: it sent an echo again after a failure (here each echo gets one attempt), and it also changed a frame on Vehicle CAN (this board has one bus).
+
+The mode 3 answers before the message shows. Hands-on state 2 means that the car wants hands and sees none. The message is not on the screen yet: on the owner's car it came 12 s to 38 s later (capture of 2026-12-31). When state 2 lasts 2 s, the board starts a burst. This is the rule of hypery's EPAS-faithful mode, with the bursts and the torque values of mode 2. The burst ends when the car reports hands (state 1), and the rest of 1.5 s follows as after each burst.
+
+The mode 3 has two limits:
+
+- One stay in state 2 gets 2 bursts. If the state is still 2 after them, the echoes did not change the hands-on state, and the board sends no more for this stay. This says nothing about other effects of the echoes in the car. It then waits for the prompt and answers it at once, as before.
+- The 2 s start again after each of these: a `0x39B` that is old or does not show AP state 6, another hands-on state, a bad car frame, an echo that is still in the controller, and a start of the controller.
+
+On the capture of 2026-12-31 (472 s with AP on), if the echoes do not change the hands-on state: mode 1 gives at most 614 echoes, mode 2 at most 589, mode 3 at most 2914, mode 4 up to one echo for almost each car frame (about 47 000), mode 5 one echo for almost each car frame of the whole capture (about 56 000, also the frames before AP was on), and mode 6 about 40 % of that.
 
 An echo that goes out late is worse than no echo: the car then already sent a frame with the same counter. So on a bus with `0x370` the board starts the controller again with retransmission off. Each echo gets one attempt: after an error or a lost arbitration it is dropped. This is the limit that the controller itself keeps (ESP32-H2: single-shot transmission, from the ESP-IDF 5.5.6 driver sources; not measured).
 
-A backstop for a bus that stays busy: the CAN task looks at every received frame, and every 2 ms while an echo is in the controller. When an echo is there for 3 ms, the task stops the controller, which removes the frame, and starts it again after 250 ms. The log then has the line `TORQ an echo did not leave the board`. This is not a hard limit: the task itself can be late (a flash write, a lock). And if the frame is on the wire at that moment, the stop cuts it, and the other nodes see a bus error for it.
+A backstop for a bus that stays busy: the CAN task looks at every received frame, and every 2 ms while an echo is in the controller. When an echo is there for the wait of the mode (10 ms in mode 1, 3 ms in the other modes), the task stops the controller, which removes the frame, and starts it again after 250 ms. The log then has the line `TORQ an echo did not leave the board`. This is not a hard limit: the task itself can be late (a flash write, a lock). And if the frame is on the wire at that moment, the stop cuts it, and the other nodes see a bus error for it.
 
 Limits of the checks:
 - A `0x370` with a DLC above 8 never reaches the check: the CAN backend drops it.
