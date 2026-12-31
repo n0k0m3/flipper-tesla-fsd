@@ -54,11 +54,14 @@ static uint32_t s_first_rx_ms;  // 0 = no frame yet
 // feature frames and the echoes need a complete watch now. The tick needs one
 // complete watch since the controller start (scrl_bus_watch_once).
 static ScrlBusWatch s_bus_watch;
-// A source frame older than this gets no echo. The TWAI interrupt stamps a
-// frame, and the CAN task takes it in about 1 ms. The car sends 0x370 every
-// 10 ms (4 ms at the shortest), and the echo has the counter of the next car
-// frame: it must go out before that frame.
-#define TORQUE_SOURCE_MAX_AGE_MS 3u
+static_assert(SCRL_SETTINGS_TORQUE_MAX == SCRL_TORQUE_MODE_MAX, "the settings and scrl_torque.h must agree");
+// When the last run of model echoes was logged: at most one line each second.
+static uint32_t s_torque_run_log_ms;
+// A source frame older than the age of the Torque Ack mode gets no echo
+// (ScrlTorqueModeDef.age_ms). The TWAI interrupt stamps a frame, and the CAN
+// task takes it in about 1 ms. The car sends 0x370 every 10 ms (4 ms at the
+// shortest), and the echo has the counter of the next car frame: it must go
+// out before that frame.
 // A valid 0x39B arrived since the last controller start and since the last
 // lost frame. An older DAS state must not open the Torque Ack gate: the frame
 // that ended it (an abort) can be among the lost ones. A 0x39B that was in
@@ -97,14 +100,26 @@ static void update_op_mode(void) {
     s_active.store(mode == OpMode_Active);
 }
 
+// The shared nag killer is on only as the model of the hypery modes:
+// HYPERY_EPAS (its EPAS-faithful form), HYPERY_STD (its standard form) and
+// HYPERY_STD_BURST (the standard form with its burst option).
+static void apply_torque_mode(void) {
+    const ScrlTorqueModeDef *def = scrl_torque_mode_def(s_settings.torque);
+    s_state.nag_killer = def->model;
+    s_state.nag_epas_faithful = s_settings.torque == SCRL_TORQUE_MODE_HYPERY_EPAS;
+    s_state.nag_burst = def->model_burst;
+    scrl_can_set_echo_max_ms(def->wait_ms);
+}
+
 void scrl_proc_init(const ScrlSettings &settings, uint32_t inhibit) {
     s_lock = xSemaphoreCreateMutex();
     configASSERT(s_lock);
     // This car has HW4. 0x39B is HW4-only, and the Scroll Ack gate also needs a
     // valid 0x39B before it sends.
     fsd_state_init(&s_state, TeslaHW_HW4);
-    // fsd_state_init turns these on for the T-2CAN. This board has no code path
-    // for them, but keep the state honest.
+    // fsd_state_init turns these on for the T-2CAN. The nag killer of the
+    // shared code runs here only as the model of the hypery modes of Torque
+    // Ack (apply_torque_mode, scrl_torque.h).
     s_state.nag_killer = false;
     s_state.suppress_speed_chime = false;
     memset(&s_scroll, 0, sizeof(s_scroll));
@@ -114,6 +129,7 @@ void scrl_proc_init(const ScrlSettings &settings, uint32_t inhibit) {
     s_settings = settings;
     scrl_settings_clamp(&s_settings);
     scrl_settings_to_state(s_settings, &s_state);
+    apply_torque_mode();
     s_inhibit = inhibit;
     update_op_mode();
 }
@@ -177,10 +193,21 @@ void scrl_proc_handle_frame(const CanFrame &frame, bool engine_wheel_busy) {
     // the proof again.
     if (epas) {
         ScrlTorqueInput in;
-        in.enabled = s_settings.torque;
+        in.mode = s_settings.torque;
+        const ScrlTorqueModeDef *def = scrl_torque_mode_def(in.mode);
+        // The model of the shared code runs on each 0x370 while its mode is
+        // on, as in hypery's firmware: its timers and its torque walk need
+        // every frame. It reads the torque of this frame and the last DAS
+        // state and steering angle. scrl_torque_step decides if its frame goes out.
+        CanFrame model = frame;
+        in.model_frame = nullptr;
+        if (def->model && frame.dlc == 8u) {
+            fsd_handle_epas_status(&s_state, &frame);
+            if (fsd_handle_nag_killer(&s_state, &frame, &model, now)) in.model_frame = model.data;
+        }
         in.tx_allowed = fsd_can_transmit(&s_state) && scrl_bus_watch_ok(&s_bus_watch, now);
         // A frame with no receive time has no known age: no echo of it.
-        in.fresh = frame.rx_ms != 0u && (uint32_t)(now - frame.rx_ms) <= TORQUE_SOURCE_MAX_AGE_MS;
+        in.fresh = frame.rx_ms != 0u && (uint32_t)(now - frame.rx_ms) <= def->age_ms;
         in.echo_pending = scrl_can_echo_pending();
         in.rx_lost = s_torque_rx_lost;
         s_torque_rx_lost = false;
@@ -196,12 +223,17 @@ void scrl_proc_handle_frame(const CanFrame &frame, bool engine_wheel_busy) {
         if (scrl_torque_step(&s_torque, in, frame.data, frame.dlc, now, out.data)) {
             out.rx_ms = 0;
             // The age again, at the last point before the controller.
-            bool sent = (uint32_t)(scrl_millis() - frame.rx_ms) <= TORQUE_SOURCE_MAX_AGE_MS &&
+            bool sent = (uint32_t)(scrl_millis() - frame.rx_ms) <= def->age_ms &&
                         scrl_can_send_torque(out);
             scrl_torque_complete(&s_torque, sent, now);
-            if (sent && !bursting_before) {
-                scrl_log("TORQ 0x370 burst, torque raw %u",
-                         (unsigned)(((out.data[2] & 0x0Fu) << 8) | out.data[3]));
+            unsigned raw = (unsigned)(((out.data[2] & 0x0Fu) << 8) | out.data[3]);
+            if (sent && !bursting_before && !def->model) {
+                scrl_log("TORQ 0x370 burst, torque raw %u", raw);
+            } else if (sent && !bursting_before && (uint32_t)(now - s_torque_run_log_ms) >= 1000u) {
+                // A run of the model ends at each frame that a gate stops, so
+                // it can start many times each second.
+                s_torque_run_log_ms = now;
+                scrl_log("TORQ 0x370 model run, torque raw %u", raw);
             }
         }
         if (proven_before != scrl_torque_proven(&s_torque)) {
@@ -362,11 +394,15 @@ ScrlSettings scrl_proc_get_settings(void) {
 void scrl_proc_set_settings(const ScrlSettings &settings, bool release_bus_off_lock) {
     ProcLock lock;
     bool reset = settings.enabled != s_settings.enabled || settings.mode != s_settings.mode;
+    bool torque_changed = settings.torque != s_settings.torque;
     if (release_bus_off_lock && settings.op_mode == (uint8_t)OpMode_Active) {
         s_inhibit &= ~SCRL_INHIBIT_BUS_OFF;
     }
     s_settings = settings;
     scrl_settings_to_state(s_settings, &s_state);
+    apply_torque_mode();
+    // A new Torque Ack mode proves the car frames again, and a burst ends.
+    if (torque_changed) scrl_torque_restart(&s_torque, scrl_millis());
     if (reset) scroll_ack_reset_episode(&s_scroll);
     update_op_mode();
     s_settings_gen.fetch_add(1);
@@ -405,6 +441,9 @@ void scrl_proc_fill_status(ScrlStatus *out) {
     uint32_t now = scrl_millis();
     ProcLock lock;
     out->scroll = s_scroll;
+    // On a bus with 0x370 the sent count is the count of Torque Ack answers
+    // (scrl_status.h). Scroll Ack sends nothing there.
+    if (s_torque.epas_bus) out->scroll.sent_count = s_torque.answer_count;
     out->op_mode = s_settings.op_mode;
     out->rx_all = s_state.rx_count;
     out->rx_3c2 = s_rx_3c2;

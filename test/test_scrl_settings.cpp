@@ -221,7 +221,7 @@ static void test_rejects(void) {
         {"{\"gap_ms\":true}", ScrlSettingsParse::BadValue},
         {"{\"enabled\":2}", ScrlSettingsParse::BadValue},
         {"{\"op_mode\":2}", ScrlSettingsParse::BadValue},
-        {"{\"torque\":2}", ScrlSettingsParse::BadValue},
+        {"{\"torque\":7}", ScrlSettingsParse::BadValue},
         {"{\"op_mode\":true}", ScrlSettingsParse::BadValue},
         {"{\"volume\":3}", ScrlSettingsParse::UnknownKey},
         {"{\"a_key_name_longer_than_31_chars_x\":3}", ScrlSettingsParse::Syntax},
@@ -248,13 +248,33 @@ static void test_torque(void) {
     const char *on = "{\"torque\":true}";
     CHECK(scrl_settings_from_json(on, strlen(on), &s) == ScrlSettingsParse::Ok && s.torque &&
               !s.enabled && s.op_mode == OpMode_ListenOnly,
-          "torque true changes only the Torque Ack switch");
+          "torque true changes only the Torque Ack mode");
+    CHECK(s.torque == 1, "torque true is mode 1, got %u", (unsigned)s.torque);
     const char *off = "{\"torque\":0}";
     CHECK(scrl_settings_from_json(off, strlen(off), &s) == ScrlSettingsParse::Ok && !s.torque,
-          "torque takes 0 and 1");
+          "torque takes 0");
+    // Each mode up to the maximum, and the text that the board writes back.
+    for (unsigned mode = 0; mode <= SCRL_SETTINGS_TORQUE_MAX; mode++) {
+        char in[24], out[512];
+        snprintf(in, sizeof(in), "{\"torque\":%u}", mode);
+        CHECK(scrl_settings_from_json(in, strlen(in), &s) == ScrlSettingsParse::Ok && s.torque == mode,
+              "torque takes mode %u", mode);
+        char want[16];
+        snprintf(want, sizeof(want), "\"torque\":%u", mode);
+        CHECK(scrl_settings_to_json(s, out, sizeof(out)) > 0 && strstr(out, want) != nullptr,
+              "the board writes mode %u back", mode);
+    }
+    const char *high = "{\"torque\":7}";
+    CHECK(scrl_settings_from_json(high, strlen(high), &s) == ScrlSettingsParse::BadValue &&
+              s.torque == SCRL_SETTINGS_TORQUE_MAX,
+          "a mode above the maximum is refused, and the setting stays");
+    ScrlSettings c = scrl_settings_defaults();
+    c.torque = 9;
+    scrl_settings_clamp(&c);
+    CHECK(c.torque == 0, "a stored mode above the maximum reads as off");
     ScrlSettings a = scrl_settings_defaults(), b = a;
-    b.torque = true;
-    CHECK(!scrl_settings_equal(a, b), "equal sees the Torque Ack switch");
+    b.torque = 2;
+    CHECK(!scrl_settings_equal(a, b), "equal sees the Torque Ack mode");
 }
 
 static void test_op_mode_named(void) {

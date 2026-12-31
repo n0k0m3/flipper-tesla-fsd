@@ -29,6 +29,7 @@ static const uint32_t CAR_MS = 10;
 static const int BURST_FRAMES = SCRL_TORQUE_BURST_MS / CAR_MS;
 static const int REST_FRAMES = SCRL_TORQUE_REST_MS / CAR_MS;
 static const int GIVE_UP_FRAMES = 2 * REST_FRAMES;  // the echoes do not come back
+static const int EARLY_FRAMES = SCRL_TORQUE_EARLY_DELAY_MS / CAR_MS;
 
 // A car frame: AP on (byte 6 bits 7:5 = 2), torque 0 Nm (raw 2050), hands-on level 0.
 struct Car {
@@ -54,7 +55,7 @@ struct Car {
 
 static ScrlTorqueInput open_input(void) {
     ScrlTorqueInput in;
-    in.enabled = true;
+    in.mode = SCRL_TORQUE_MODE_PROMPT;
     in.tx_allowed = true;
     in.fresh = true;
     in.echo_pending = false;
@@ -62,6 +63,7 @@ static ScrlTorqueInput open_input(void) {
     in.das_fresh = true;
     in.das_ap_state = 6;
     in.das_hands_on = 3;
+    in.model_frame = nullptr;
     return in;
 }
 
@@ -122,7 +124,7 @@ static void test_proof(void) {
     ScrlTorque off = {};
     Car car2;
     ScrlTorqueInput in_off = open_input();
-    in_off.enabled = false;
+    in_off.mode = SCRL_TORQUE_MODE_OFF;
     CHECK(feed(&off, &car2, in_off, 40) == 0 && scrl_torque_proven(&off) &&
           off.last_block == ScrlTorqueBlock::Disabled, "switch off: proof yes, echo no");
 }
@@ -135,7 +137,7 @@ static void test_gates(void) {
         void (*change)(ScrlTorqueInput *, Car *);
     };
     static const Case cases[] = {
-        {"switch off", ScrlTorqueBlock::Disabled, [](ScrlTorqueInput *in, Car *) { in->enabled = false; }},
+        {"switch off", ScrlTorqueBlock::Disabled, [](ScrlTorqueInput *in, Car *) { in->mode = SCRL_TORQUE_MODE_OFF; }},
         {"TX denied", ScrlTorqueBlock::TxDenied, [](ScrlTorqueInput *in, Car *) { in->tx_allowed = false; }},
         {"stale", ScrlTorqueBlock::Stale, [](ScrlTorqueInput *in, Car *) { in->fresh = false; }},
         {"AP off", ScrlTorqueBlock::ApOff, [](ScrlTorqueInput *, Car *car) { car->ap_bits = 0x20; }},
@@ -146,7 +148,11 @@ static void test_gates(void) {
         {"DAS AP aborting", ScrlTorqueBlock::ApOff, [](ScrlTorqueInput *in, Car *) { in->das_ap_state = 8; }},
         {"DAS AP aborted", ScrlTorqueBlock::ApOff, [](ScrlTorqueInput *in, Car *) { in->das_ap_state = 9; }},
         {"hands-on 0", ScrlTorqueBlock::NoPrompt, [](ScrlTorqueInput *in, Car *) { in->das_hands_on = 0; }},
-        {"hands-on 2", ScrlTorqueBlock::NoPrompt, [](ScrlTorqueInput *in, Car *) { in->das_hands_on = 2; }},
+        {"hands-on 1", ScrlTorqueBlock::NoPrompt, [](ScrlTorqueInput *in, Car *) { in->das_hands_on = 1; }},
+        {"hands-on 2 in the mode PROMPT", ScrlTorqueBlock::NoPrompt,
+         [](ScrlTorqueInput *in, Car *) { in->das_hands_on = 2; }},
+        {"mode above the maximum", ScrlTorqueBlock::Disabled,
+         [](ScrlTorqueInput *in, Car *) { in->mode = SCRL_TORQUE_MODE_MAX + 1u; }},
         {"hands-on 6", ScrlTorqueBlock::NoPrompt, [](ScrlTorqueInput *in, Car *) { in->das_hands_on = 6; }},
         {"hands-on 8", ScrlTorqueBlock::NoPrompt, [](ScrlTorqueInput *in, Car *) { in->das_hands_on = 8; }},
         {"driver torque high", ScrlTorqueBlock::DriverTorque, [](ScrlTorqueInput *, Car *car) { car->torque = 2140; }},
@@ -274,7 +280,7 @@ static void test_bursts(void) {
     } breaks[] = {
         {"stale frame", [](ScrlTorqueInput *i, Car *, uint8_t *) { i->fresh = false; }},
         {"driver torque", [](ScrlTorqueInput *, Car *c, uint8_t *) { c->torque = 2300; }},
-        {"switch off", [](ScrlTorqueInput *i, Car *, uint8_t *) { i->enabled = false; }},
+        {"switch off", [](ScrlTorqueInput *i, Car *, uint8_t *) { i->mode = SCRL_TORQUE_MODE_OFF; }},
         {"TX denied", [](ScrlTorqueInput *i, Car *, uint8_t *) { i->tx_allowed = false; }},
     };
     for (const auto &b : breaks) {
@@ -398,11 +404,481 @@ static void test_bursts(void) {
           "refused send: the next echo comes %u ms later", (unsigned)(car3.now - refused_at));
 }
 
+// The early answer: hands-on state 2 (hands required, not detected) opens the
+// gate after SCRL_TORQUE_EARLY_DELAY_MS, before the car shows its message.
+static void test_early(void) {
+    printf("early answer\n");
+    ScrlTorqueInput prompt = open_input();
+    prompt.mode = SCRL_TORQUE_MODE_EARLY;
+    ScrlTorqueInput early = prompt;
+    early.das_hands_on = SCRL_TORQUE_EARLY_STATE;
+    ScrlTorqueInput seen = prompt;
+    seen.das_hands_on = 1;  // the car detects hands
+
+    // The mode PROMPT does not answer the early state.
+    {
+        ScrlTorque t = {};
+        Car car;
+        ScrlTorqueInput in = open_input();
+        in.das_hands_on = SCRL_TORQUE_EARLY_STATE;
+        CHECK(feed(&t, &car, in, 10000 / CAR_MS) == 0 && t.last_block == ScrlTorqueBlock::NoPrompt && !t.early,
+              "mode PROMPT: no echo in 10 s of state 2, block %u", (unsigned)t.last_block);
+    }
+
+    // The first frame starts the stay at 0 ms. The frames at 0..1990 ms get no echo.
+    {
+        ScrlTorque t = {};
+        Car car;
+        CHECK(feed(&t, &car, early, EARLY_FRAMES) == 0 && t.last_block == ScrlTorqueBlock::NoPrompt,
+              "early state: no echo in the delay, block %u", (unsigned)t.last_block);
+        uint8_t out[8];
+        CHECK(feed(&t, &car, early, 1, out) == 1, "early state: the frame at 2000 ms gets an echo");
+        CHECK((((out[2] & 0x0Fu) << 8) | out[3]) == 2200u, "the early answer uses the torque table");
+        // The car reports hands: the burst stops at once, and the rest runs.
+        CHECK(feed(&t, &car, early, 4) == 4, "the burst runs in the early state");
+        CHECK(feed(&t, &car, seen, 3) == 0 && !t.bursting && t.resting, "hands detected: no echo, the rest runs");
+        CHECK(t.sent_count == 5, "5 echoes, got %u", (unsigned)t.sent_count);
+    }
+
+    // The state goes away for one frame: the delay starts again.
+    {
+        ScrlTorque t = {};
+        Car car;
+        CHECK(feed(&t, &car, early, EARLY_FRAMES - 1) == 0, "one frame before the end of the delay: no echo");
+        CHECK(feed(&t, &car, seen, 1) == 0, "state 1: no echo");
+        CHECK(feed(&t, &car, early, EARLY_FRAMES) == 0, "state 2 again: the delay starts again");
+        CHECK(feed(&t, &car, early, 1) == 1, "the echo comes after the new delay");
+    }
+
+    // A prompt in the delay: the echo comes at once.
+    {
+        ScrlTorque t = {};
+        Car car;
+        CHECK(feed(&t, &car, early, EARLY_FRAMES / 2) == 0, "half of the delay: no echo");
+        CHECK(feed(&t, &car, prompt, 1) == 1, "the prompt gets its echo at once");
+    }
+
+    // The echoes change nothing in the car: 2 bursts for this stay, then silence. A prompt still gets its answer.
+    {
+        ScrlTorque t = {};
+        Car car;
+        feed(&t, &car, early, EARLY_FRAMES);
+        CHECK(feed(&t, &car, early, BURST_FRAMES) == BURST_FRAMES, "burst 1 of the stay");
+        CHECK(feed(&t, &car, early, REST_FRAMES) == 0 && t.last_block == ScrlTorqueBlock::Rest,
+              "the rest after burst 1, block %u", (unsigned)t.last_block);
+        CHECK(feed(&t, &car, early, BURST_FRAMES) == BURST_FRAMES, "burst 2 of the stay");
+        CHECK(feed(&t, &car, early, 10000 / CAR_MS) == 0 && t.last_block == ScrlTorqueBlock::NoPrompt,
+              "no burst 3 in 10 s of the same stay, block %u", (unsigned)t.last_block);
+        CHECK(t.sent_count == 2u * BURST_FRAMES, "2 bursts, %u echoes", (unsigned)t.sent_count);
+        CHECK(feed(&t, &car, prompt, 1) == 1, "the prompt after the limit gets its echo");
+        // The prompt burst ends with the prompt, and its rest holds also in the early state.
+        CHECK(feed(&t, &car, seen, 1) == 0 && t.resting, "hands detected: the rest runs");
+        // A new stay has its own delay and its own bursts.
+        CHECK(feed(&t, &car, early, EARLY_FRAMES) == 0, "a new stay: the delay runs again");
+        CHECK(feed(&t, &car, early, BURST_FRAMES) == BURST_FRAMES, "a new stay: the bursts come back");
+    }
+
+    // The rest is longer than what is left of the delay: the rest decides.
+    {
+        ScrlTorque t = {};
+        Car car;
+        feed(&t, &car, prompt, SCRL_TORQUE_PROOF_FRAMES - 1);
+        CHECK(feed(&t, &car, prompt, 5) == 5, "a prompt burst");
+        // The first early frame ends the burst and starts the rest and the stay at the same time.
+        int silent = 0;
+        while (feed(&t, &car, early, 1) == 0 && silent < GIVE_UP_FRAMES + EARLY_FRAMES) silent++;
+        CHECK(silent == EARLY_FRAMES, "rest 1500 ms, delay 2000 ms: %d silent frames", silent);
+    }
+
+    // A DAS state that is old, or not "AP active", is no early state: no echo, and the delay starts again.
+    static const struct {
+        const char *name;
+        void (*change)(ScrlTorqueInput *);
+    } gaps[] = {
+        {"DAS state old", [](ScrlTorqueInput *in) { in->das_fresh = false; }},
+        {"DAS AP available", [](ScrlTorqueInput *in) { in->das_ap_state = 2; }},
+        {"DAS AP aborting", [](ScrlTorqueInput *in) { in->das_ap_state = 8; }},
+    };
+    for (const auto &g : gaps) {
+        ScrlTorque t = {};
+        Car car;
+        ScrlTorqueInput gap = early;
+        g.change(&gap);
+        CHECK(feed(&t, &car, gap, 2 * EARLY_FRAMES) == 0, "%s: no echo in state 2", g.name);
+        CHECK(feed(&t, &car, early, EARLY_FRAMES) == 0, "%s: the delay starts when the state is good", g.name);
+        CHECK(feed(&t, &car, early, 1) == 1, "%s: then the echo comes", g.name);
+        ScrlTorque u = {};
+        Car car2;
+        feed(&u, &car2, early, EARLY_FRAMES - 1);
+        CHECK(feed(&u, &car2, gap, 1) == 0 && feed(&u, &car2, early, EARLY_FRAMES) == 0 &&
+                  feed(&u, &car2, early, 1) == 1,
+              "%s for one frame in the delay: the delay starts again", g.name);
+    }
+
+    // A bad car frame and a restart in the delay start the delay again.
+    {
+        ScrlTorque t = {};
+        Car car;
+        feed(&t, &car, early, EARLY_FRAMES - 1);
+        uint8_t d[8], out[8];
+        car.next(d);
+        d[7] ^= 1u;
+        CHECK(!scrl_torque_step(&t, early, d, 8, car.now, out), "no echo of a bad frame");
+        CHECK(feed(&t, &car, early, EARLY_FRAMES) == 0, "bad frame: the delay starts again");
+        CHECK(feed(&t, &car, early, 1) == 1, "bad frame: the echo comes after the new delay");
+
+        ScrlTorque r = {};
+        Car car2;
+        feed(&r, &car2, early, EARLY_FRAMES - 1);
+        scrl_torque_restart(&r, car2.now);
+        CHECK(feed(&r, &car2, early, EARLY_FRAMES) == 0, "restart: the delay starts again");
+        CHECK(feed(&r, &car2, early, 1) == 1, "restart: the echo comes after the new delay");
+    }
+
+    // An echo that is still in the controller starts the delay again, as it starts the proof again.
+    {
+        ScrlTorque t = {};
+        Car car;
+        feed(&t, &car, early, EARLY_FRAMES - 1);
+        ScrlTorqueInput pending = early;
+        pending.echo_pending = true;
+        CHECK(feed(&t, &car, pending, 1) == 0, "echo pending: no echo");
+        CHECK(feed(&t, &car, early, EARLY_FRAMES) == 0, "echo pending: the delay starts again");
+        CHECK(feed(&t, &car, early, 1) == 1, "echo pending: the echo comes after the new delay");
+    }
+
+    // The switch, the driver's hand and AP per EPAS close the gate also in the early state.
+    static const struct {
+        const char *name;
+        ScrlTorqueBlock want;
+        void (*change)(ScrlTorqueInput *, Car *);
+    } closed[] = {
+        {"mode off", ScrlTorqueBlock::Disabled, [](ScrlTorqueInput *in, Car *) { in->mode = SCRL_TORQUE_MODE_OFF; }},
+        {"TX denied", ScrlTorqueBlock::TxDenied, [](ScrlTorqueInput *in, Car *) { in->tx_allowed = false; }},
+        {"stale", ScrlTorqueBlock::Stale, [](ScrlTorqueInput *in, Car *) { in->fresh = false; }},
+        {"EPAS AP off", ScrlTorqueBlock::ApOff, [](ScrlTorqueInput *, Car *car) { car->ap_bits = 0x20; }},
+        {"driver torque", ScrlTorqueBlock::DriverTorque, [](ScrlTorqueInput *, Car *car) { car->torque = 2140; }},
+    };
+    for (const auto &c : closed) {
+        ScrlTorque t = {};
+        Car car;
+        ScrlTorqueInput in = early;
+        c.change(&in, &car);
+        CHECK(feed(&t, &car, in, 2 * EARLY_FRAMES) == 0 && t.last_block == c.want && t.sent_count == 0,
+              "early state, %s: no echo, block %u", c.name, (unsigned)t.last_block);
+    }
+}
+
+// The model frame for a car frame, as the shared code makes it: another torque
+// value, the counter + 1 and the checksum.
+static void model_echo(const uint8_t car[8], uint16_t raw, uint8_t out[8]) {
+    memcpy(out, car, 8);
+    out[2] = (uint8_t)((car[2] & 0xF0u) | (raw >> 8));
+    out[3] = (uint8_t)raw;
+    out[6] = (uint8_t)((car[6] & 0xF0u) | ((car[6] + 1u) & 0x0Fu));
+    out[7] = tesla_additive_checksum(0x370, out, 7);
+}
+
+// Feed n good frames in the mode HYPERY_EPAS. The model asks for each frame
+// (or for none, with wants = false). spoil may change the model frame.
+// Returns the number of echoes; every send succeeds.
+static int feed_model(ScrlTorque *t, Car *car, ScrlTorqueInput in, int n, bool wants = true,
+                      void (*spoil)(uint8_t *) = nullptr, uint8_t *last_out = nullptr,
+                      uint8_t mode = SCRL_TORQUE_MODE_HYPERY_EPAS) {
+    int echoes = 0;
+    in.mode = mode;
+    for (int i = 0; i < n; i++) {
+        uint8_t d[8], m[8], out[8];
+        car->next(d);
+        model_echo(d, 2100, m);
+        if (spoil) spoil(m);
+        in.model_frame = wants ? m : nullptr;
+        if (scrl_torque_step(t, in, d, 8, car->now, out)) {
+            scrl_torque_complete(t, true, car->now);
+            echoes++;
+            CHECK(memcmp(out, m, 8) == 0, "the echo is the model frame");
+            if (last_out) memcpy(last_out, out, 8);
+        }
+    }
+    return echoes;
+}
+
+// The mode HYPERY_EPAS: the shared model decides when and what. The gates of
+// the board stay in front of it, and it has no bursts and no rest.
+static void test_model(void) {
+    printf("model mode\n");
+    const ScrlTorqueInput in = open_input();
+
+    // The model asks for each frame: one echo for each frame after the proof, with no burst limit.
+    {
+        ScrlTorque t = {};
+        Car car;
+        CHECK(feed_model(&t, &car, in, SCRL_TORQUE_PROOF_FRAMES - 1) == 0 && t.last_block == ScrlTorqueBlock::NoProof,
+              "model: no echo before the proof");
+        int n = 3 * BURST_FRAMES + REST_FRAMES;
+        CHECK(feed_model(&t, &car, in, n) == n, "model: an echo for each frame, no burst limit and no rest");
+        // The model stops asking: no echo. It asks again: the echo comes at once.
+        CHECK(feed_model(&t, &car, in, 5, false) == 0 && t.last_block == ScrlTorqueBlock::NoPrompt && !t.bursting,
+              "model asks for nothing: no echo, block %u", (unsigned)t.last_block);
+        CHECK(feed_model(&t, &car, in, 1) == 1, "model asks again: the echo comes at once, with no rest");
+    }
+
+    // The hands-on state itself does not open the gate in this mode: the model decides.
+    {
+        ScrlTorque t = {};
+        Car car;
+        CHECK(feed_model(&t, &car, in, 300, false) == 0, "model: a prompt with no model frame gets no echo");
+        ScrlTorqueInput idle = in;
+        idle.das_hands_on = 1;
+        feed_model(&t, &car, idle, 1, false);
+        CHECK(feed_model(&t, &car, idle, 3) == 3, "model: its frame goes out in hands-on state 1 too");
+    }
+
+    // Active, the TX gates and the age of the car frame stay in front of the model.
+    static const struct {
+        const char *name;
+        ScrlTorqueBlock want;
+        void (*change)(ScrlTorqueInput *, Car *);
+    } closed[] = {
+        {"TX denied", ScrlTorqueBlock::TxDenied, [](ScrlTorqueInput *i, Car *) { i->tx_allowed = false; }},
+        {"stale", ScrlTorqueBlock::Stale, [](ScrlTorqueInput *i, Car *) { i->fresh = false; }},
+    };
+    for (const auto &c : closed) {
+        ScrlTorque t = {};
+        Car car;
+        ScrlTorqueInput i = in;
+        c.change(&i, &car);
+        CHECK(feed_model(&t, &car, i, 100) == 0 && t.last_block == c.want && t.sent_count == 0,
+              "model, %s: no echo, block %u", c.name, (unsigned)t.last_block);
+    }
+    // The AP gates, the DAS gate and the driver band of the board are not in front of a model: the model has
+    // its own rules for these, and its frame goes out.
+    static const struct {
+        const char *name;
+        void (*change)(ScrlTorqueInput *, Car *);
+    } open[] = {
+        {"EPAS AP off", [](ScrlTorqueInput *, Car *car) { car->ap_bits = 0x20; }},
+        {"DAS state old", [](ScrlTorqueInput *i, Car *) { i->das_fresh = false; }},
+        {"DAS AP available", [](ScrlTorqueInput *i, Car *) { i->das_ap_state = 2; }},
+        {"DAS AP aborting", [](ScrlTorqueInput *i, Car *) { i->das_ap_state = 8; }},
+        {"driver torque high", [](ScrlTorqueInput *, Car *car) { car->torque = 2140; }},
+        {"driver torque low", [](ScrlTorqueInput *, Car *car) { car->torque = 1960; }},
+    };
+    for (const auto &c : open) {
+        ScrlTorque t = {};
+        Car car;
+        ScrlTorqueInput i = in;
+        c.change(&i, &car);
+        int want = 100 - ((int)SCRL_TORQUE_PROOF_FRAMES - 1);
+        CHECK(feed_model(&t, &car, i, 100) == want, "model, %s: the frame of the model goes out", c.name);
+    }
+
+    // A model frame that is not a plain echo of the car frame does not go out.
+    static const struct {
+        const char *name;
+        void (*spoil)(uint8_t *);
+    } spoiled[] = {
+        {"byte 0", [](uint8_t *m) { m[0] ^= 1u; m[7] = tesla_additive_checksum(0x370, m, 7); }},
+        {"byte 1", [](uint8_t *m) { m[1] ^= 1u; m[7] = tesla_additive_checksum(0x370, m, 7); }},
+        {"byte 2 high bits", [](uint8_t *m) { m[2] ^= 0x10u; m[7] = tesla_additive_checksum(0x370, m, 7); }},
+        {"hands-on level bits", [](uint8_t *m) { m[4] |= 0x40u; m[7] = tesla_additive_checksum(0x370, m, 7); }},
+        {"byte 5", [](uint8_t *m) { m[5] ^= 1u; m[7] = tesla_additive_checksum(0x370, m, 7); }},
+        {"AP bits", [](uint8_t *m) { m[6] ^= 0x20u; m[7] = tesla_additive_checksum(0x370, m, 7); }},
+        {"counter + 2", [](uint8_t *m) {
+             m[6] = (uint8_t)((m[6] & 0xF0u) | ((m[6] + 1u) & 0x0Fu));
+             m[7] = tesla_additive_checksum(0x370, m, 7);
+         }},
+        {"checksum", [](uint8_t *m) { m[7] ^= 1u; }},
+        {"torque above the cap", [](uint8_t *m) {
+             m[2] = (uint8_t)((m[2] & 0xF0u) | (2231u >> 8));
+             m[3] = (uint8_t)2231u;
+             m[7] = tesla_additive_checksum(0x370, m, 7);
+         }},
+        {"torque below the cap", [](uint8_t *m) {
+             m[2] = (uint8_t)((m[2] & 0xF0u) | (1869u >> 8));
+             m[3] = (uint8_t)1869u;
+             m[7] = tesla_additive_checksum(0x370, m, 7);
+         }},
+    };
+    for (const auto &c : spoiled) {
+        ScrlTorque t = {};
+        Car car;
+        CHECK(feed_model(&t, &car, in, 100, true, c.spoil) == 0 && t.last_block == ScrlTorqueBlock::TxDenied,
+              "model frame with a wrong %s: no echo, block %u", c.name, (unsigned)t.last_block);
+        CHECK(t.model_rejects == 100u, "model frame with a wrong %s: counted, %u", c.name,
+              (unsigned)t.model_rejects);
+    }
+    // The edges of the torque cap go out.
+    static const uint16_t caps[2] = {SCRL_TORQUE_MODEL_RAW_MIN, SCRL_TORQUE_MODEL_RAW_MAX};
+    for (uint16_t raw : caps) {
+        ScrlTorque t = {};
+        Car car;
+        feed_model(&t, &car, in, SCRL_TORQUE_PROOF_FRAMES - 1);
+        uint8_t d[8], m[8], out[8];
+        car.next(d);
+        model_echo(d, raw, m);
+        ScrlTorqueInput i = in;
+        i.mode = SCRL_TORQUE_MODE_HYPERY_EPAS;
+        i.model_frame = m;
+        CHECK(scrl_torque_step(&t, i, d, 8, car.now, out) && memcmp(out, m, 8) == 0, "model torque raw %u goes out",
+              (unsigned)raw);
+    }
+
+    // The modes PROMPT and EARLY do not use a model frame: the board makes its own echo.
+    {
+        ScrlTorque t = {};
+        Car car;
+        feed(&t, &car, in, SCRL_TORQUE_PROOF_FRAMES - 1);
+        uint8_t d[8], m[8], out[8];
+        car.next(d);
+        model_echo(d, 2100, m);
+        ScrlTorqueInput i = in;
+        i.model_frame = m;
+        CHECK(scrl_torque_step(&t, i, d, 8, car.now, out) && (((out[2] & 0x0Fu) << 8) | out[3]) == 2200u,
+              "mode PROMPT with a model frame: the echo has the torque of the table");
+    }
+
+    // A bad car frame and an echo still in the controller start the proof again, as in the other modes.
+    {
+        ScrlTorque t = {};
+        Car car;
+        feed_model(&t, &car, in, SCRL_TORQUE_PROOF_FRAMES + 5);
+        ScrlTorqueInput pending = in;
+        pending.echo_pending = true;
+        CHECK(feed_model(&t, &car, pending, 1) == 0 && !scrl_torque_proven(&t),
+              "model, echo pending: the proof starts again");
+        CHECK(feed_model(&t, &car, in, SCRL_TORQUE_PROOF_FRAMES - 1) == 0 && feed_model(&t, &car, in, 1) == 1,
+              "model: the echoes come back after the proof");
+    }
+}
+
+// The table of the modes, the mode with the times of firmware 0.9.0, and the count of answers.
+static void test_modes(void) {
+    printf("modes\n");
+    const ScrlTorqueModeDef *d090 = scrl_torque_mode_def(SCRL_TORQUE_MODE_PROMPT_090);
+    CHECK(!d090->early && !d090->model && d090->burst_ms == 1500 && d090->age_ms == 10 && d090->wait_ms == 10,
+          "PROMPT_090 has the times of firmware 0.9.0");
+    for (uint8_t mode = SCRL_TORQUE_MODE_PROMPT; mode <= SCRL_TORQUE_MODE_MAX; mode++) {
+        const ScrlTorqueModeDef *d = scrl_torque_mode_def(mode);
+        bool model = mode >= SCRL_TORQUE_MODE_HYPERY_EPAS;
+        // The modes of the board with the short times have 3 ms. The hypery modes have the 10 ms of 0.9.0.
+        uint8_t ms = model ? 10 : 3;
+        CHECK(d->age_ms == ms && d->wait_ms == ms, "mode %u: %u ms for the age and for the wait", (unsigned)mode,
+              (unsigned)ms);
+        CHECK(d->early == (mode == SCRL_TORQUE_MODE_EARLY) && d->model == model &&
+                  d->level_bits == (mode >= SCRL_TORQUE_MODE_HYPERY_STD) &&
+                  d->model_burst == (mode == SCRL_TORQUE_MODE_HYPERY_STD_BURST),
+              "mode %u: early %d, model %d, level bits %d, model burst %d", (unsigned)mode, d->early, d->model,
+              d->level_bits, d->model_burst);
+    }
+    CHECK(!d090->level_bits, "PROMPT_090 has no model");
+
+    // HYPERY_STD: a model frame may have the hands-on level bits at 1, and no other value. The other rules of
+    // the model mode hold: no burst limit, and the gates of the board.
+    {
+        auto level1 = [](uint8_t *m) {
+            m[4] = (uint8_t)((m[4] & 0x3Fu) | 0x40u);
+            m[7] = tesla_additive_checksum(0x370, m, 7);
+        };
+        auto level2 = [](uint8_t *m) {
+            m[4] = (uint8_t)((m[4] & 0x3Fu) | 0x80u);
+            m[7] = tesla_additive_checksum(0x370, m, 7);
+        };
+        const ScrlTorqueInput in = open_input();
+        ScrlTorque t = {};
+        Car car;
+        feed_model(&t, &car, in, SCRL_TORQUE_PROOF_FRAMES - 1, true, level1, nullptr, SCRL_TORQUE_MODE_HYPERY_STD);
+        CHECK(feed_model(&t, &car, in, 300, true, level1, nullptr, SCRL_TORQUE_MODE_HYPERY_STD) == 300 &&
+                  t.model_rejects == 0,
+              "HYPERY_STD: level bits 1 go out, for each frame");
+        CHECK(feed_model(&t, &car, in, 10, true, nullptr, nullptr, SCRL_TORQUE_MODE_HYPERY_STD) == 10,
+              "HYPERY_STD: level bits of the car go out too");
+        CHECK(feed_model(&t, &car, in, 10, true, level2, nullptr, SCRL_TORQUE_MODE_HYPERY_STD) == 0 &&
+                  t.model_rejects == 10 && t.last_block == ScrlTorqueBlock::TxDenied,
+              "HYPERY_STD: level bits 2 do not go out");
+        // The model has its own rules: the board adds no AP gate.
+        ScrlTorqueInput off = in;
+        off.das_ap_state = 2;
+        CHECK(feed_model(&t, &car, off, 100, true, level1, nullptr, SCRL_TORQUE_MODE_HYPERY_STD) == 100,
+              "HYPERY_STD: the frame of the model goes out while DAS shows AP available, not active");
+        CHECK(feed_model(&t, &car, in, 100, true, level1, nullptr, SCRL_TORQUE_MODE_HYPERY_STD_BURST) == 100,
+              "HYPERY_STD_BURST: level bits 1 go out too");
+    }
+    CHECK(scrl_torque_mode_def(SCRL_TORQUE_MODE_PROMPT)->burst_ms == 1000 &&
+              scrl_torque_mode_def(SCRL_TORQUE_MODE_EARLY)->burst_ms == 1000,
+          "PROMPT and EARLY have bursts of 1000 ms");
+    CHECK(scrl_torque_mode_def(SCRL_TORQUE_MODE_MAX + 1u) == scrl_torque_mode_def(SCRL_TORQUE_MODE_OFF) &&
+              scrl_torque_mode_def(255) == scrl_torque_mode_def(SCRL_TORQUE_MODE_OFF),
+          "a mode above the maximum has the row of OFF");
+
+    // PROMPT_090: a burst of 1500 ms is 150 echoes at 10 ms a frame, and the rest is 150 frames.
+    {
+        ScrlTorque t = {};
+        Car car;
+        ScrlTorqueInput in = open_input();
+        in.mode = SCRL_TORQUE_MODE_PROMPT_090;
+        feed(&t, &car, in, SCRL_TORQUE_PROOF_FRAMES - 1);
+        for (int burst = 0; burst < 3; burst++) {
+            CHECK(feed(&t, &car, in, 150) == 150, "PROMPT_090, burst %d: 150 echoes", burst);
+            CHECK(feed(&t, &car, in, 150) == 0 && t.last_block == ScrlTorqueBlock::Rest,
+                  "PROMPT_090, burst %d: 150 frames of rest", burst);
+        }
+        CHECK(t.answer_count == 3 && t.sent_count == 450, "PROMPT_090: %u answers, %u echoes", (unsigned)t.answer_count,
+              (unsigned)t.sent_count);
+        // It does not answer the early state.
+        in.das_hands_on = SCRL_TORQUE_EARLY_STATE;
+        CHECK(feed(&t, &car, in, 10000 / CAR_MS) == 0 && t.last_block == ScrlTorqueBlock::NoPrompt,
+              "PROMPT_090: no echo in 10 s of state 2");
+    }
+
+    // The count of answers: one for each burst.
+    {
+        ScrlTorque t = {};
+        Car car;
+        const ScrlTorqueInput in = open_input();
+        feed(&t, &car, in, SCRL_TORQUE_PROOF_FRAMES - 1);
+        CHECK(t.answer_count == 0, "no answer before the first echo");
+        feed(&t, &car, in, 1);
+        CHECK(t.answer_count == 1, "the first echo is answer 1");
+        feed(&t, &car, in, BURST_FRAMES - 1 + REST_FRAMES + 1);
+        CHECK(t.answer_count == 2, "the next burst is answer 2, got %u", (unsigned)t.answer_count);
+        // A send that fails is no answer.
+        ScrlTorque f = {};
+        Car car2;
+        feed(&f, &car2, in, SCRL_TORQUE_PROOF_FRAMES - 1);
+        uint8_t d[8], out[8];
+        car2.next(d);
+        CHECK(scrl_torque_step(&f, in, d, 8, car2.now, out), "an echo to send");
+        scrl_torque_complete(&f, false, car2.now);
+        CHECK(f.answer_count == 0 && f.sent_count == 0, "a send that fails is no answer");
+    }
+
+    // The model: a run with short gaps is one answer. A gap of 1 s starts the next answer.
+    {
+        ScrlTorque t = {};
+        Car car;
+        const ScrlTorqueInput in = open_input();
+        feed_model(&t, &car, in, SCRL_TORQUE_PROOF_FRAMES - 1);
+        for (int i = 0; i < 20; i++) {
+            feed_model(&t, &car, in, 10);
+            feed_model(&t, &car, in, 2, false);  // 20 ms with no model frame
+        }
+        CHECK(t.answer_count == 1 && t.sent_count == 200, "model: 20 runs with gaps of 20 ms are 1 answer, got %u",
+              (unsigned)t.answer_count);
+        feed_model(&t, &car, in, SCRL_TORQUE_ANSWER_GAP_MS / CAR_MS, false);
+        feed_model(&t, &car, in, 5);
+        CHECK(t.answer_count == 2, "model: an echo after 1 s of silence is answer 2, got %u", (unsigned)t.answer_count);
+    }
+}
+
 int main(void) {
     test_proof();
     test_gates();
     test_frame();
     test_bursts();
+    test_early();
+    test_model();
+    test_modes();
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

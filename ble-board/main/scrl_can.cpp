@@ -35,6 +35,7 @@ static std::atomic<bool> s_torque_bus;       // a 0x370 arrived: only 0x370 may 
 static bool s_started_marked;                // the running controller started on a marked bus
 static std::atomic<bool> s_echo_pending;     // an echo is in the controller
 static std::atomic<uint32_t> s_echo_ms;      // when it went in
+static std::atomic<uint32_t> s_echo_max_ms{SCRL_CAN_ECHO_MAX_MS};  // remove it after this time
 
 // ── called by the backend (also from the TWAI interrupt: keep them in IRAM) ───
 
@@ -156,8 +157,16 @@ bool scrl_can_echo_pending(void) {
     return s_echo_pending.load();
 }
 
+void scrl_can_set_echo_max_ms(uint32_t ms) {
+    if (ms != 0u) s_echo_max_ms.store(ms);
+}
+
+uint32_t scrl_can_echo_max_ms(void) {
+    return s_echo_max_ms.load();
+}
+
 bool scrl_can_echo_overdue(uint32_t now_ms) {
-    return s_echo_pending.load() && (uint32_t)(now_ms - s_echo_ms.load()) >= SCRL_CAN_ECHO_MAX_MS;
+    return s_echo_pending.load() && (uint32_t)(now_ms - s_echo_ms.load()) >= s_echo_max_ms.load();
 }
 
 bool scrl_can_send(const CanFrame &frame) {

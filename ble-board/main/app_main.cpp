@@ -264,7 +264,7 @@ static void can_task(void *) {
             start_at = now + SCRL_CAN_BUS_OFF_REST_MS;
             scrl_proc_note_can_restart();
             scrl_log("TORQ an echo did not leave the board in %u ms - controller restarts",
-                     (unsigned)SCRL_CAN_ECHO_MAX_MS);
+                     (unsigned)scrl_can_echo_max_ms());
         }
 
         if ((!running || want_listen_only != listen_only || scrl_can_restart_wanted()) &&

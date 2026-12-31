@@ -17,7 +17,10 @@
  *    "rxpin":N}           GPIO that receives CAN, -1 = controller off
  * Torque Ack (scrl_torque.h) has no key of its own: the worst case of this
  * text is 511 of 512 bytes. Its state is in bits 16-22 of "flags". On a bus
- * with 0x370 the board sends nothing else, so "tx" counts its echoes.
+ * with 0x370 the board sends nothing else, so "tx" counts its echoes, and
+ * "scroll_ack_sent_count" (and the sent count of the Live record) counts its
+ * answers: groups of echoes, ScrlTorque.answer_count. Scroll Ack sends no
+ * tick on such a bus, so the field is free there.
  * Feed voltage and board current are not in it: no board build measures them.
  *
  * LIVE RECORD (little-endian):

@@ -28,7 +28,9 @@
 // looks at every received frame, and every 2 ms while an echo is there. This
 // is a backstop for a bus that stays busy, not a hard limit: the task itself
 // can be late. The limit that the controller keeps is "one attempt". The next
-// 0x370 of the car comes after 10 ms (4 ms at the shortest).
+// 0x370 of the car comes after 10 ms (4 ms at the shortest). This is the value
+// at power-on. The Torque Ack mode sets its own (scrl_can_set_echo_max_ms,
+// ScrlTorqueModeDef.wait_ms).
 #define SCRL_CAN_ECHO_MAX_MS 3u
 // Bus-off events in one power cycle before the board locks itself to Listen-Only.
 #define SCRL_CAN_BUS_OFF_LIMIT 3u
@@ -102,7 +104,14 @@ bool scrl_can_send_torque(const CanFrame &frame);
 bool scrl_can_echo_pending(void);
 
 /**
- * True when an echo is in the controller for SCRL_CAN_ECHO_MAX_MS or longer.
+ * Set and read the time after which an echo that waits in the controller is
+ * removed. 0 keeps the value.
+ */
+void scrl_can_set_echo_max_ms(uint32_t ms);
+uint32_t scrl_can_echo_max_ms(void);
+
+/**
+ * True when an echo is in the controller for scrl_can_echo_max_ms() or longer.
  * The CAN task then stops the controller, which removes the frame. If the
  * frame is on the wire at that moment, the stop cuts it: the other nodes see
  * a bus error for it.

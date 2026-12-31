@@ -47,7 +47,7 @@ ScrlSettings scrl_store_load_settings(void) {
     if (nvs_get_u8(s_nvs, "opMode", &u8) == ESP_OK) { s.op_mode = u8; found++; }
     // Only 0 and 1 are valid. Any other stored value leaves Torque Ack off, and
     // the next save writes the key again (found stays short of 8).
-    if (nvs_get_u8(s_nvs, "torque", &u8) == ESP_OK && u8 <= 1u) { s.torque = u8 == 1u; found++; }
+    if (nvs_get_u8(s_nvs, "torque", &u8) == ESP_OK && u8 <= SCRL_SETTINGS_TORQUE_MAX) { s.torque = u8; found++; }
     // Ported features: one blob, in SCRL_FEATURES order. An older, shorter blob
     // keeps the defaults of the features that it does not have.
     uint8_t feat[SCRL_F_COUNT + 32u];
@@ -90,7 +90,7 @@ void scrl_store_save_settings(const ScrlSettings &s) {
     put_u16("scrGap", s.gap_ms, s_saved.gap_ms);
     put_u16("scrInt", s.interval_ms, s_saved.interval_ms);
     put_u8("opMode", s.op_mode, s_saved.op_mode);
-    put_u8("torque", s.torque ? 1u : 0u, s_saved.torque ? 1u : 0u);
+    put_u8("torque", s.torque, s_saved.torque);
     if (all || memcmp(s.feat, s_saved.feat, sizeof(s.feat)) != 0) {
         esp_err_t e = nvs_set_blob(s_nvs, "feat", s.feat, sizeof(s.feat));
         if (e != ESP_OK) err = e;
